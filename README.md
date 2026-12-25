@@ -1,12 +1,28 @@
 # NecroClaw — by TH3D Studio
 
 > **Six Dead Enders. One Undead Arcade.**  
-> An open-source, Wi-Fi-controlled livestream claw machine resurrected from retired Ender 3 / Ender 3 Pro printers — powered by a **TH3D EZBoard V2**, custom **STM32F405 OpenBLT arcade firmware**, a **salvaged Ender 3 `12864` LCD**, and a **hardened ESP32 Wi-Fi appliance** built for Streamlabs OBS.
+> An open-source, Wi-Fi-controlled livestream claw machine resurrected from retired Ender 3 / Ender 3 Pro printers — powered by a **TH3D EZBoard V2**, custom **STM32F405 OpenBLT arcade firmware**, a **salvaged Ender 3 `12864` LCD**, a **hardened ESP32 Wi-Fi appliance** built for Streamlabs OBS, and a **real-time RTX & WebGL2 BVH path-traced 3D digital twin**.
 
-![NecroClaw](images/hero.png)
+![NecroClaw RTX 3D Digital Twin — Claw Plunged on Prize Pile with Hoist Belt Slack](images/hero.png)
 
-> **Status: Hardware-Ready Design & Verified Firmware/Simulator Suite.**  
-> All **34 STLs** are repaired, watertight, and oriented flat on `Z = 0.0`. Both **STM32F405 (`EZBoard V2`)** and **ESP32-WROOM-32** PlatformIO firmwares build cleanly. The **desktop hardware + `12864` LCD simulator** and automated test suite pass offline before you spend a dollar on parts.
+> **Status: Hardware-Ready Design, Dual-MCU Firmwares & Full RTX 3D Digital Twin.**  
+> All **34 STLs** are repaired, watertight, and oriented flat on `Z = 0.0` (`53` instances locked to `cad/claw-machine.step`). Both **STM32F405 (`EZBoard V2`)** and **ESP32-WROOM-32** PlatformIO firmwares build cleanly. The **120 Hz / 240 Hz physics digital twin** passes **11/11 automated verification suites** and runs locally before you spend a dollar on parts.
+
+---
+
+## Visual Showcase (Captured Live on RTX 4090)
+
+| Gantry Gates GT2 Belts & `0.20 mm` FDM Prints | Claw `T8x2` Helix, Plum Coupler & Slack Straps |
+| :---: | :---: |
+| ![Gates GT2 Copper Teeth, Back Markings, Spool Sleeves & CoreXY FDM Layer Lines](images/gantry-gt2-fdm.png)<br/>*`cam=6` — `GATES GT2 • 6MM` markings, tan/copper `2 mm` woven nylon teeth, shrinking spool sleeves & CoreXY `0.20 mm` layer beads (`142 FPS`, RTX ON)* | ![T8x2 Oil-Burnished Leadscrew, Brass Nut, Plum Coupler & Bowed Hoist Straps](images/claw-t8x2-drivetrain.png)<br/>*`cam=2` — Greased `T8x2` single-start helix (`4.4` turns/stroke), high-contrast plum coupler, brass 4-bolt flange nut & curved slack hoist ribbons (`93 FPS`, RTX ON)* |
+
+| Stock Ender 3 `12864` Steel LCD Bracket | TH3D Maple Butcher-Block Workshop (Attract Mode) |
+| :---: | :---: |
+| ![Stock Ender 3 Brake-Bent Steel 12864 LCD Bracket & Rotary Knob](images/ender3-12864-lcd.png)<br/>*`cam=3` — Brake-bent black sheet-metal mount, live `128×64` ST7920 `CanvasTexture`, silver bezel, `EXP1` ribbon & knurled rotary encoder* | ![NecroClaw Real Workbench Workshop Environment](images/workbench-attract.png)<br/>*`cam=1` — Grounded 14-stave maple workbench, ESD soldering mat, pegboard tools, wound filament spools, calipers & refractive PMMA acrylic* |
+
+| BVH GPU Path-Traced Mode (`48 SPP`, 4 Bounces) |
+| :---: |
+| ![NecroClaw WebGL2 BVH GPU Path Tracer 48 SPP](images/rtx-pathtraced-48spp.png)<br/>*`PATH TRACE (T)` — `three-gpu-pathtracer` + `three-mesh-bvh` progressive ray-tracing with refractive acrylic panels, gachapon domes & neon bounce light* |
 
 ---
 
@@ -15,10 +31,19 @@
 Born from the salvage-frame spirit of `ClaudeMachine` and engineered end-to-end as a **TH3D Studio** open-source arcade showcase, NecroClaw turns retired 3D printers into a legit livestream claw cabinet:
 
 - **Zero Marlin printer bloat:** Custom timer-driven `STM32F405` firmware running directly on the **TH3D EZBoard V2** via OpenBLT MicroSD flashing (`firmware.bin`). Permanent hoist holding torque so the claw **never** free-falls mid-stream.
-- **Zombie-arcade `12864` HUD (`$0` salvaged!):** Plug your dead Ender 3's stock `12864` ST7920 graphic LCD straight into `EXP1` for animated swinging-claw attract mode, live player radar + countdown bar, pixel-art win/miss alerts, piezo chiptunes, and a rotary-knob service menu.
+- **Zombie-arcade `12864` HUD (`$0` salvaged!):** Plug your dead Ender 3's stock `12864` ST7920 graphic LCD straight into `EXP1` for animated swinging-claw attract mode, live player radar + countdown bar, pixel-art win/miss alerts, piezo chiptunes, and a rotary-knob service menu (including live **`GRIP: ARCADE` / `GRIP: HONEST`** toggle).
 - **Wi-Fi Stream Appliance on ESP32:** Powered over a single 4-wire cable from the EZBoard V2's **Header `N` serial port** (`5V / GND / TX / RX`). Includes NVS captive-AP setup (`NecroClaw-Setup`), `http://necroclaw.local`, constant-time `X-API-Key` auth, WebSocket + REST JSON API for your **Streamlabs OBS plugin**, and a ready-to-drop transparent Browser Source at **`/overlay`**.
 - **Zero-blind-window win detection:** Prize chute microswitch wires straight to **ESP32 `GPIO27`** (`IRAM_ATTR` hardware interrupt with atomic debounce) and arms *before* the claw opens — catching sub-second drops reliably.
-- **Dual-Mode RTX & WebGL2 BVH GPU Path-Traced Digital Twin:** Boot a sub-millimeter STEP-locked 3D digital twin on any PC with zero hardware — featuring **Real-Time RTX** (`HalfFloat` HDR `EffectComposer` with selective `SSRPass`, `GTAOPass`, `UnrealBloomPass`, `SMAAPass`, `ACESFilmic`) + **1-click GPU BVH Path-Tracing** (`three-gpu-pathtracer` + `three-mesh-bvh`, 4 bounces, `128 SPP` auto-convergence cap, refractive PMMA acrylic & gachapon domes), procedural `0.2 mm` FDM layer-line PBR micro-textures, grooved `2040`/`2020` V-slot extrusions, 9 rolling POM V-wheels, 7 spinning `F695-2RS` bearings, scrolling GT2 toothed belts, closed-form 4-bar claw linkage, 6 tumbling hero showcase prizes, dual HDRI environments (*TH3D Undead Maker Garage* & *Dark Carbon Studio*), and a live `128×64` ST7920 `CanvasTexture` mapped directly onto the 3D LCD bezel!
+- **Real 240 Hz Arcade Physics (Zero Teleporting):**
+  - `220 mm` hoist payout (`216 mm` default drop) with **decoupled `claw_y` and flexible hoist-belt slack** (`belt_slack = max(0, y - claw_y)`), bare-deck touchdown at `Z = 64.0 mm` with zero clipping, and `±18°` asymmetric pile tilt.
+  - **5 slender STL-accurate capsules per finger** matched to `claw-finger.stl` + **compound multi-sphere 3D colliders** across all 6 hero prize shapes (`gachapon`, `chrome_skull`, `silk_spool`, `zombie_duck`, `mystery_cube`, `trophy`) in a pre-settled 16-prize heap.
+  - **Classic Arcade Two-Stage Current Drop:** Stage 1 **`PEAK`** (`1.18× grip_ma`) pinches until StallGuard stalls; Stage 2 **`HOLD`** steps down to `0.58× grip_ma` in `ARCADE` mode (or stays `1.0×` in `HONEST` mode) once lifted `> 18 mm`, with deterministic `T8x2` micro-backdrive slip on sloppy 2-finger grabs while centered 3-finger scoops carry and win.
+- **3-Mode Graphics Pipeline & Hyper-Realistic Procedural PBR:**
+  - **`RTX: OFF (R)` (`?mode=fast`)**: Direct single-pass hardware MSAA Turbo mode (`144–240+ FPS`).
+  - **`RTX: ON (R)` (Default)**: `HalfFloat` HDR `EffectComposer` (`SSRPass` planar reflections, 6-sample `GTAOPass`, GLSL3 NaN sanitizer, `UnrealBloomPass`, `SMAAPass`, `ACESFilmic`, refractive `IOR 1.49` PMMA acrylic).
+  - **`PATH TRACE (T)` (`?mode=pathtrace` / `AUTO-PT`)**: `three-gpu-pathtracer` + `three-mesh-bvh` 4-bounce GPU path tracer (`128 SPP` auto-sleep convergence).
+  - **True Material Separation:** Longitudinal brushed anodized `2040`/`2020` V-slot extrusions vs `0.20 mm` print-bed triplanar FDM layer beads & `45°` monotonic top infill on all 34 printed STLs, **Gates-spec moving GT2 belts** (`GATES GT2 • 6MM`, tan/copper `2 mm` teeth, fiberglass cord, shrinking spool drum sleeves, zero-allocation slack-bowed hoist straps), and a grounded **TH3D maple butcher-block workshop** (`G` toggles Dark Carbon Studio).
+- **Ultra-Responsive VSync + Native Flight Stick Control:** `120 Hz` backend with `1 ms` Windows timer precision, **`1.5 ms` `TCP_NODELAY` HTTP/1.1 keep-alive API**, sub-frame dead-reckoned interpolation, zero-allocation coiled motor cable, and native **`winmm` VKB flight stick** (`VID 0x231D`) HOSAS support alongside continuous held-key `WASD`/Arrows.
 
 ---
 
@@ -28,15 +53,15 @@ Born from the salvage-frame spirit of `ClaudeMachine` and engineered end-to-end 
 |---|---|
 | Footprint | `420 × 460 mm` (`~450 mm` wide including motors) |
 | Height | `595 mm` |
-| Claw Travel | `246 mm` X · `255 mm` Depth · `195 mm` Hoist drop |
+| Claw Travel | `246 mm` X · `255 mm` Depth · **`220 mm` Hoist drop** (`216 mm` default, flexible belt slack) |
 | Safe Keepouts | Chute `X < 160 mm & D < 140 mm` · Front window `D >= 10 mm` |
-| Claw Mechanism | 3 linked fingers, T8x8 lead screw, TMC2209 StallGuard grip (`PB10`) |
-| Motion System | 5 Ender 3 `42-34` steppers on 4 onboard TMC2209 drivers |
+| Claw Mechanism | 3 linked fingers (`8.8 mm` grip stroke), `T8x2` single-start screw in 3D twin (`2.0 mm` lead, `~4.4` revs) / `T8x8` hardware configurable, TMC2209 StallGuard (`PB10`), `ARCADE` two-stage hold drop |
+| Motion System | 5 Ender 3 `42-34` steppers on 4 onboard TMC2209 drivers (`68 mm/s` lower · `58 mm/s` lift in sim) |
 | Mainboard | [**TH3D EZBoard V2**](https://th3dstudio.com/product/ezboard-v2/) (`STM32F405RGT6`, custom OpenBLT firmware) |
-| Wi-Fi Controller | Standard `ESP32-WROOM-32` DevKit (powered via Header `N`) |
+| Wi-Fi Controller | Standard `ESP32-WROOM-32` DevKit (powered via Header `N`; *`ESP32-S3` USB-OTG T.16000M support planned*) |
 | Display & Audio | Salvaged stock Ender 3 `12864` ST7920 LCD + rotary knob + piezo (`EXP1`) |
 | Cabinet Lighting | Optional [**TH3D EZNeo 220 RGB Kit**](https://th3dstudio.com/shop/) on `PA8` |
-| New Parts Total | **~`\$235–\$270`** (before tax/shipping, depending on acrylic/filament) |
+| New Parts Total | **~`$235–$270`** (before tax/shipping, depending on acrylic/filament) |
 
 ---
 
@@ -57,47 +82,89 @@ flowchart LR
 
 ## Quick Start (Try It Right Now — No Hardware Needed!)
 
-Boot the GPU-accelerated **RTX & WebGL2 BVH Path-Traced 3D Digital Twin** — rendering all **34 STEP-registered CAD STLs** (`53` instances locked to `cad/claw-machine.step`), grooved `2040`/`2020` V-slot extrusions, rolling Delrin V-wheels, spinning `F695-2RS` bearings & `GT2-20T` pulleys, closed-form 4-bar claw linkage, 6 tumbling hero showcase prizes, 15 glowing EZNeo RGB LEDs, WebAudio piezo chiptunes, and the emulated **stock Ender 3 `12864` ST7920 LCD** alongside the HTTP/1.1 keep-alive REST API on `http://127.0.0.1:8088`:
-
 ```bash
 python -m pip install trimesh manifold3d numpy scipy
-python software/necroclaw_sim.py                  # Full 3D RTX WebGL2 app window + 60 Hz API (:8088)
+python software/necroclaw_sim.py                  # Full 3D RTX WebGL2 app window + 120 Hz API (:8088)
 python software/necroclaw_sim.py --port 8088      # Custom HTTP port (auto-falls back if busy)
-python software/necroclaw_sim.py --headless       # Headless 60 Hz physics + REST API server only
+python software/necroclaw_sim.py --headless       # Headless 120 Hz physics + REST API server only
 python software/necroclaw_sim.py --self-test      # Smoke-test STEP manifest, STLs, sim_state & v1 API
 python software/necroclaw_sim.py --tk             # Legacy 2D Tkinter simulator fallback
 ```
 
-> Open **`http://127.0.0.1:8088/sim3d`** in any WebGL2 browser (supports URL flags like `?mode=pathtrace`, `?cam=6`, `?cutaway=1`, `?env=studio`).
+> Open **`http://127.0.0.1:8088/sim3d`** in any WebGL2 browser. Useful URL flags: **`?mode=fast`** (boot straight into RTX OFF Turbo), **`?mode=pathtrace`**, **`?cam=1..7`**, **`?cutaway=1`**, **`?env=studio`**.
 
-Keyboard, flight stick, RTX & camera controls inside the 3D simulator:
-- **VKB Flight Sticks (HOSAS / HOTAS, native `VID 0x231D` + Web Gamepad fallback)** — Left/Right stick smoothly drives proportional analog gantry movement (`X` / `Depth`, `6%` deadzone + expo curve); **Main Trigger (Stage 1)** starts a new game when idle (or from `WIN`/`MISS`) and drops the claw while playing *(3Dconnexion / SpaceMouse `VID 0xBEEF` is ignored automatically; click the `🕹️ VKB` pill to pause/resume)*
-- **`Arrow keys` / `WASD`** — Steer active player's claw (`X` / `Depth`)
-- **`Space`** — Drop claw
-- **`Q` / `E`** *(or drag / scroll the HUD rotary knob)* — Turn `12864` rotary encoder CCW / CW
-- **`Enter`** *(or click knob)* — Click knob (open/navigate NecroClaw Service Menu)
-- **`P`** — Manually trigger prize chute microswitch (`ESP32 GPIO27` + 3D chute paddle swing)
-- **`R` / `AUTO-PT`** — Toggle **WebGL2 BVH GPU Path-Tracer** (progressive SPP ray-tracing) or automatic idle convergence
-- **`G`** — Switch HDRI + physical 3D world (**`GARAGE`** TH3D Undead Maker Workbench ↔ **`STUDIO`** Dark Carbon Cyclorama)
-- **`C`** — Toggle refractive PMMA acrylic panels (**`GLASS: ON`** ↔ **`CUTAWAY`** for unobstructed macro inspection)
-- **`📷 SNAP`** — 1-click full-resolution PNG photo capture
-- **`1`–`7` / `0`** — Camera presets: **`1`** Hero 3/4 · **`2`** Claw Close-up · **`3`** Front `12864` LCD · **`4`** Top-Down Pit · **`5`** Under-Deck Electronics Bay · **`6`** Gantry Gear Macro · **`7`** Claw-Cam POV · **`0`** Reset Hero
-- **Mouse drag / scroll wheel** — Smooth OrbitControls tumble, pan & zoom
+### Simulator Controls
+- **VKB Flight Sticks (HOSAS / HOTAS, native `VID 0x231D` + Web Gamepad fallback)** — Smooth proportional analog gantry motion (`6%` deadzone, `1.25` expo, `180 mm/s`); **Main Trigger (Stage 1)** starts a new game when idle (or from `WIN`/`MISS`) and drops the claw while playing *(3Dconnexion / SpaceMouse `VID 0xBEEF` ignored automatically; click the `🕹️ VKB` pill to pause/resume)*
+- **Hold `WASD` / `Arrow keys`** *(or hold HUD D-pad buttons)* — Smooth continuous analog velocity jog (`170 mm/s`, auto-starts PLAY)
+- **`Space`** — Drop claw (or start game when idle)
+- **`Q` / `E`** *(or drag / scroll HUD rotary knob)* — Turn `12864` rotary encoder CCW / CW
+- **`Enter`** *(or click knob)* — Click knob (open Service Menu, toggle **`GRIP: ARCADE` / `GRIP: HONEST`**, adjust grip mA / drop mm / mute)
+- **`P`** — Manually trigger prize chute microswitch (`ESP32 GPIO27` + 3D paddle swing)
+- **`R`** — Toggle **`RTX: ON` ↔ `RTX: OFF • TURBO`** (direct single-pass MSAA for maximum FPS)
+- **`T` / `AUTO-PT`** — Toggle **WebGL2 BVH GPU Path-Tracer** or automatic idle convergence
+- **`G`** — Switch HDRI + physical world (**`GARAGE`** maple workbench ↔ **`STUDIO`** dark carbon cyclorama)
+- **`C`** — Toggle refractive PMMA acrylic panels (**`GLASS: ON`** ↔ **`CUTAWAY`**)
+- **`📷 SNAP`** — 1-click full-resolution PNG screenshot
+- **`1`–`7` / `0`** — Cameras: **`1`** Hero 3/4 · **`2`** Claw / `T8x2` Macro · **`3`** Stock Ender 3 `12864` LCD · **`4`** Top-Down Pit · **`5`** Electronics Bay · **`6`** Gantry / Gates GT2 Macro · **`7`** Claw-Cam POV · **`0`** Reset Hero
 
-Run the CLI against the simulator (or your real `http://necroclaw.local`):
+### CLI & Automated Test Suite
 
 ```bash
 python software/necroclaw_cli.py --url http://127.0.0.1:8088 status
 python software/necroclaw_cli.py --url http://127.0.0.1:8088 join viewer_one
 python software/necroclaw_cli.py --url http://127.0.0.1:8088 move right --user viewer_one
 python software/necroclaw_cli.py --url http://127.0.0.1:8088 drop --user viewer_one
+
+python software/test_necroclaw.py   # Runs all 11 automated verification suites!
 ```
 
-Run the full automated verification suite (checks all 34 STLs, keepouts, sub-second win latching, queue security, `128×64` LCD modes, HTTP/1.1 keep-alive + auth, STEP-locked 3D manifest/kinematics, drivetrain radians, hero prizes, and path-traversal guards):
+---
 
-```bash
-python software/test_necroclaw.py
-```
+## What's in the Repo
+
+### `firmware/ezboard-stm32/` — TH3D EZBoard V2 (`STM32F405RGT6` OpenBLT)
+- `platformio.ini`, `ldscript_openblt.ld`, `scripts/openblt_srec.py` — OpenBLT `0x0800C000` SD-card build pipeline producing `SDCARD/firmware.bin`.
+- `src/clock_12mhz.c` — `12 MHz` HSE clock override (`PLLM = 6`) for accurate `168 MHz` SYSCLK, USB CDC & `115200` baud UART timing.
+- `include/ezboard_pins.h` — Verified pin map for TMC2209 drivers, `Header N` (`PA9`/`PA10`), `EXP1` ST7920 LCD, `PA8` EZNeo RGB, `PC0` backup runout switch & `220 mm` / `8.8 mm` travel bounds.
+- `include/tmc2209_uart.h`, `src/tmc2209_uart.cpp` — Single-wire UART driver config, current control & StallGuard tuning.
+- `include/motion_engine.h`, `src/motion_engine.cpp` — Real-time timer step engine, permanent hoist hold torque, chute keepout interlocks & drop state machine.
+- `include/arcade_ui.h`, `src/arcade_ui.cpp`, `include/necroclaw_bitmaps.h` — Stock Ender 3 `128×64` ST7920 HUD, rotary encoder menu, piezo chiptunes & EZNeo lighting effects.
+- `src/main.cpp` — `Header N` + USB CDC command dispatcher (`PING`, `STATUS`, `HOME`, `GOTO`, `STEP`, `DROP`, `HOIST`, `CLAW`, `CFG`, `HUD`, `ESTOP`, `DISARM`).
+
+### `firmware/esp32-wifi/` — Hardened `ESP32-WROOM-32` Wi-Fi Appliance
+- `platformio.ini`, `include/config.h`, `include/secrets.example.h` — `espressif32 @ 6.9.0` build config & NVS/compile-time secrets template.
+- `src/main.cpp` — `GPIO27` `IRAM_ATTR` falling-edge win ISR (atomic `25 ms` debounce), non-blocking Wi-Fi STA backoff + `NecroClaw-Setup` SoftAP portal, constant-time `X-API-Key` / Bearer auth, REST + WebSocket `:81` server.
+- `include/stm32_link.h`, `src/stm32_link.cpp` — Async `115200` baud `Serial2` link (`GPIO16`/`GPIO17`) to EZBoard `Header N`.
+- `include/game_engine.h`, `src/game_engine.cpp` — Bounded 32-player FIFO queue, strict turn isolation, CSV formula-injection neutralization & win-latch arming before jaw release.
+- `include/web_ui.h` — Static PROGMEM `/` operator control deck & transparent `/overlay` Streamlabs OBS Browser Source.
+
+### `software/` — Desktop Simulator, Physics Engine, STEP Pipeline & Tests
+- `necroclaw_sim.py` — `120 Hz` (`timeBeginPeriod(1)`) sim thread, Edge/Chrome `--app=` launcher, `--headless`, `--self-test`, `--tk` legacy fallback.
+- `necroclaw_machine.py` — Pure-Python dual-MCU emulator, `TCP_NODELAY` HTTP/1.1 keep-alive server (`~1.5 ms` RTT), cached ST7920 `128×64` framebuffer, native Windows `winmm` VKB poller, `240 Hz` rigid-body 5-capsule/finger claw physics, compound multi-sphere colliders, decoupled `claw_y` belt slack, two-stage `ARCADE`/`HONEST` hold drop & `T8x2` micro-backdrive.
+- `sim3d_assets.py` — `v2.0` STEP-verified manifest serving all 34 STLs / 53 instances, 24-rotation `SO(3)` transforms, exact 4-bar linkage pins & `hardware_kinematics` tables.
+- `necroclaw_cli.py` — Command-line client for testing the simulator or live `http://necroclaw.local`.
+- `test_necroclaw.py` — **11 automated verification suites**: STL manifoldness/Z=0, keepout geometry, sub-second win latch during release, queue security & CSV sanitization, all 7 LCD modes & rotary menu, HTTP auth, `/sim3d` streaming & traversal guards, STEP registration/kinematics + `< 5 ms` keep-alive + `jog_vel`, VKB trigger/analog lifecycle, 240 Hz claw contact/pile/graze miss, and deep plunge (`>= 198 mm`) / belt slack / `T8x2` / compound prizes / arcade mid-air slip + LCD `GRIP MODE`.
+
+### `software/web3d/` — Dual-Mode RTX & Path-Traced 3D Frontend
+- `sim3d.html` — Full-viewport importmap (`three@0.165.0`, `three-mesh-bvh@0.7.8`, `three-gpu-pathtracer@0.0.23`), collapsible left HUD dock, live telemetry chips & top-right RTX/VKB controls.
+- `scene3d.js` — Scene assembly, print-bed triplanar `0.20 mm` FDM UVs, stock Ender 3 brake-bent steel `12864` LCD bracket + live `CanvasTexture`, closed-form 4-bar linkage solver, decoupled `claw_y` / `belt_slack` VSync dead-reckoned interpolation & camera presets `1–7`/`0`.
+- `rtx_pipeline.js` — 3-mode renderer (`fast` single-pass MSAA, `realtime` `HalfFloat` `EffectComposer` w/ selective `SSRPass`, 6-sample `GTAOPass`, GLSL3 NaN sanitizer, `UnrealBloomPass`, `SMAAPass`, `OutputPass`, and `pathtrace` BVH progressive tracer capped at `128 SPP`).
+- `hardware_twin.js` — Grooved `2040`/`2020` V-slot extrusions, 9 rolling POM V-wheels, 7 spinning `F695-2RS` bearings, 5 NEMA-17 steppers, `T8x2` greased single-start helical leadscrew + high-contrast plum coupler + brass nut, `1024×256` Gates-spec scrolling GT2 belt loops, zero-allocation slack-bowed hoist ribbons & shrinking spool drum sleeves, zero-allocation coiled motor cable & 6 hero showcase prizes.
+- `materials_env.js` — Procedural PBR micro-textures (`buildFdmTextures`, `buildBrushedAluTextures`, `buildGt2BeltTextures`, `buildEsdMatTextures`, `buildPcbTexture`, wood/cinderblock/pegboard/concrete maps), `IOR 1.49` PMMA acrylic, `RTX OFF` transmissive toggle & dual HDRI worlds (`GARAGE` / `STUDIO`).
+- `hud_audio.js` — Non-additive `~60 Hz` polling, `boot_id` auto-reload, ST7920 `128×64` decoder, WebAudio piezo chiptunes, continuous held-key `jog_vel`, Web Gamepad fallback & live `PK`/`HLD`/`+slack` telemetry.
+
+### `stl/` (34 Watertight, Flat-Oriented Printable STLs)
+- **Frame & Panels:** `foot.stl` (×4), `base-bracket.stl` (×4), `window-clip-lower.stl` (×4), `window-clip-upper.stl` (×4), `front-window-clip.stl` (×2), `front-fascia-left.stl`, `front-fascia-right.stl`
+- **Deck & Chute:** `deck-front-left.stl`, `deck-front-right.stl`, `deck-rear-left.stl`, `deck-rear-right.stl`, `deck-pillars.stl`, `prize-chute.stl`, `prize-paddle.stl`, `paddle-cam.stl`
+- **Gantry & Hoist:** `front-corner-idler-left.stl`, `front-corner-idler-right.stl`, `rear-corner-motor-left.stl`, `rear-corner-motor-right.stl`, `trolley-left.stl`, `trolley-right.stl`, `gt2-20t-pulley.stl` (×3), `carriage.stl`, `carriage-belt-clamp.stl`, `hoist-outrigger.stl`, `hoist-spool.stl`
+- **3-Finger Claw:** `claw-yoke.stl`, `claw-cage.stl`, `claw-nut-carrier.stl`, `claw-finger.stl` (×3), `claw-link.stl` (×3)
+- **Electronics & LCD:** `board-tray.stl`, `esp32-holder.stl`, `lcd-12864-mount.stl`
+
+### `cad/`, `tools/`, `docs/` & `images/`
+- `cad/` — `claw-machine.f3d`, `claw-machine.step`, `fusion_fixes.py`, `CAD_FIXES.md`
+- `tools/` — `repair_stls.py` (deterministic manifold repair & accessory builder), `extract_step_truth.py` (`SO(3)` 24-rotation STEP-to-STL registration extractor)
+- `docs/` — [`BUILD.md`](docs/BUILD.md) (mechanical/electrical build guide), [`STREAMLABS_API.md`](docs/STREAMLABS_API.md) (REST + WebSocket v1 JSON spec & `/overlay` guide)
+- `images/` — Latest RTX 4090 showcase renders (`hero.png`, `gantry-gt2-fdm.png`, `claw-t8x2-drivetrain.png`, `ender3-12864-lcd.png`, `workbench-attract.png`, `rtx-pathtraced-48spp.png`) plus original CAD reference shots
 
 ---
 
@@ -110,10 +177,10 @@ python software/test_necroclaw.py
 | `2040 × 420 mm` V-slot extrusions | 12 | Uprights (2 per printer × 6 printers) |
 | `2020 × 345 mm` V-slot extrusion | 1 | X-gantry beam |
 | `42-34` stepper motors | 5 | X, dual-Z depth, single hoist Y, claw E |
-| Stock `12864` ST7920 LCD + knob + ribbon | 1 | Plugs straight into EZBoard V2 `EXP1` (`\$0`!) |
+| Stock `12864` ST7920 LCD + bracket + ribbon | 1 | Plugs straight into EZBoard V2 `EXP1` (`$0`!) |
 | V-slot wheels (with `625RS` bearings) | 9 | Reuse or grab fresh [TH3D Delrin wheels](https://th3dstudio.com/shop/) |
 | GT2 20T pulleys | 3 | Printable spare included (`gt2-20t-pulley.stl`) |
-| T8x8 lead screw, brass nut, 5→8 mm coupler | 1 set | Cut lead screw to `54 mm` and deburr |
+| T8x8 (or T8x2) lead screw, brass nut, 5→8 mm coupler | 1 set | Cut lead screw to `54 mm` and deburr |
 | Endstop microswitches | 4 | X, Y, Z, plus chute paddle switch (wires to ESP32 `GPIO27`) |
 | Ender 3 **Pro** 24 V slim PSU | 1 | Keep factory cover, AC inlet & switch fitted |
 | `M5x45` frame screws | 16 | Upright bolts |
@@ -121,20 +188,20 @@ python software/test_necroclaw.py
 ### From [**TH3D Studio**](https://th3dstudio.com/shop/)
 
 | Part | Qty | Approx. Cost |
-|---|---:|---:|
-| [**TH3D EZBoard V2**](https://th3dstudio.com/product/ezboard-v2/) | 1 | `\$109.99` |
-| [**F695-2RS Bearings** (`5×13×4 mm`)](https://th3dstudio.com/product/f695-2rs-bearings-5x13x4mm-ball-bearing-f695-double-rubber-sealed-shielded/) | 7 | `\$20.93` |
-| [**M3/M4/M5 T-Nut Assortment**](https://th3dstudio.com/product/3d-printer-m3-m4-m5-t-nut-300-piece-assortment/) | 1 | `\$10.99` |
-| [**6 mm Tough Belt GT2** (per meter)](https://th3dstudio.com/product/tough-belt-rubber-fiber-reinforced-2gt-belt/) | 4 | `\$9.96` |
-| **Filament (PETG recommended for structural parts)** | 3 kg | `~\$60.00` |
+|---|---:|---|
+| [**TH3D EZBoard V2**](https://th3dstudio.com/product/ezboard-v2/) | 1 | `$109.99` |
+| [**F695-2RS Bearings** (`5×13×4 mm`)](https://th3dstudio.com/product/f695-2rs-bearings-5x13x4mm-ball-bearing-f695-double-rubber-sealed-shielded/) | 7 | `$20.93` |
+| [**M3/M4/M5 T-Nut Assortment**](https://th3dstudio.com/product/3d-printer-m3-m4-m5-t-nut-300-piece-assortment/) | 1 | `$10.99` |
+| [**6 mm Tough Belt GT2** (per meter)](https://th3dstudio.com/product/tough-belt-rubber-fiber-reinforced-2gt-belt/) | 4 | `$9.96` |
+| **Filament (PETG recommended for structural parts)** | 3 kg | `~$60.00` |
 | *Optional:* **EZNeo 220 RGB LED Kit** (`PA8` plug-in!) | 1 | *optional* |
 
 ### Additional Hardware (Fixes Original BOM Gaps!)
 
 - **3× `406 × 406 × 3 mm` plain cast acrylic/polycarbonate sheets** *(+ optional 4th rear panel!)* — Do **not** use K1 Max replacement lids, which have pre-drilled handle holes and chamfered corners.
-- **`ESP32-WROOM-32` DevKit** (30- or 38-pin) + 4-wire Dupont/JST cable for Header `N`.
+- **`ESP32-WROOM-32` DevKit** (30- or 38-pin) + 4-wire Dupont/JST cable for Header `N`. *(Optional upgrade for local walk-up flight stick play: dual-USB-C `ESP32-S3-DevKitC-1 N16R8` + USB-C to USB-A OTG adapter.)*
 - **`M5x25` screws + precision bearing spacers/shims + nyloc nuts** (9 sets) — *replaces `M5x16`, which is `0.5 mm` too short to reach the nut pocket!*
-- **Stepper & endstop extension harness (~`1.5 m` per run)** + zip ties/braided sleeve (stock Ender 3 cables are too short for the gantry-to-bay path).
+- **Stepper & endstop extension harness (~`1.5 m` per run)** + zip ties/braided sleeve.
 - **M3 hardware assortment** (`3× M3x25`, `6× M3x16`, `1× M3x20` prize-paddle pivot, `~40× M3x8–M3x12`).
 - **Inline AC switch / reachable power strip** mounted *outside* the electronics bay for true E-stop reach.
 
@@ -151,8 +218,6 @@ pio run
 
 Copy `.pio/build/ezboard_v2/SDCARD/firmware.bin` onto a FAT32 MicroSD card, insert into the EZBoard V2, and power cycle. TH3D's OpenBLT bootloader flashes at offset `0x0800C000` automatically and renames the file to `FIRMWARE.CUR`.
 
-> Includes a dedicated `12 MHz` HSE clock override (`PLLM = 6`) for accurate `168 MHz` SYSCLK, USB CDC, and `115200` baud Header `N` UART timing.
-
 ### 2. ESP32-WROOM-32 Wi-Fi Controller
 
 ```bash
@@ -163,22 +228,6 @@ pio run -t upload
 On first boot (or if your Wi-Fi is unreachable), connect to **`NecroClaw-Setup`** (password: `th3dstudio`), browse to `http://192.168.4.1`, enter your Wi-Fi credentials, and check USB Serial for your auto-generated **`X-API-Key`**. Once connected, visit:
 - **`http://necroclaw.local/`** — Operator Control Deck
 - **`http://necroclaw.local/overlay`** — Transparent Streamlabs OBS Browser Source
-
----
-
-## Documentation & Folder Map
-
-| Path | Contents |
-|---|---|
-| [`docs/BUILD.md`](docs/BUILD.md) | Step-by-step mechanical, electrical, `EXP1`, Header `N`, and print list guide |
-| [`docs/STREAMLABS_API.md`](docs/STREAMLABS_API.md) | REST + WebSocket v1 JSON spec & `/overlay` guide for Streamlabs OBS |
-| [`firmware/ezboard-stm32/`](firmware/ezboard-stm32) | Custom STM32F405 firmware (TMC2209, `12864` HUD, chiptunes, EZNeo RGB) |
-| [`firmware/esp32-wifi/`](firmware/esp32-wifi) | Hardened ESP32 Wi-Fi appliance (`GPIO27` ISR, AP portal, Web UI, API) |
-| [`software/`](software) | Dual-mode RTX + WebGL2 BVH GPU Path-Traced 3D simulator (`software/web3d/`), STEP manifest pipeline, CLI, and test suite |
-| [`stl/`](stl) | **34 repaired, watertight, flat-oriented STLs** (ready to slice!) |
-| [`cad/`](cad) | Fusion 360 `.f3d` + `.step`, [`fusion_fixes.py`](cad/fusion_fixes.py), and [`CAD_FIXES.md`](cad/CAD_FIXES.md) |
-| [`tools/repair_stls.py`](tools/repair_stls.py) | Deterministic Python STL repair & accessory generator |
-| [`tools/extract_step_truth.py`](tools/extract_step_truth.py) | `SO(3)` 24-rotation STEP-to-STL registration & kinematics extractor |
 
 ---
 
