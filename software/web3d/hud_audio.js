@@ -1,9 +1,12 @@
 /**
- * NecroClaw 3D Simulator — HUD Controller, 12864 ST7920 LCD Decoder & WebAudio Piezo Engine.
+ * NecroClaw 3D Simulator — HUD Controller, 12864 ST7920 LCD Decoder,
+ * RTX Control Bindings & WebAudio Piezo Engine.
  *
  * Exports:
- *   createHudAudio({ onState, onLcdCanvas, onCameraPreset, onLcdTheme })
- *     -> { start(), stop(), getLcdCanvas(), setMuted(bool) }
+ *   createHudAudio({
+ *     onState, onLcdCanvas, onCameraPreset, onLcdTheme,
+ *     onToggleRayTrace, onToggleAutoPt, onToggleWorld, onToggleGlass, onSnap
+ *   }) -> { start(), stop(), getLcdCanvas(), setMuted(bool), updateRenderStatus(info) }
  */
 
 const LCD_W = 128;
@@ -81,7 +84,17 @@ class PiezoAudio {
   }
 }
 
-export function createHudAudio({ onState, onLcdCanvas, onCameraPreset, onLcdTheme } = {}) {
+export function createHudAudio({
+  onState,
+  onLcdCanvas,
+  onCameraPreset,
+  onLcdTheme,
+  onToggleRayTrace,
+  onToggleAutoPt,
+  onToggleWorld,
+  onToggleGlass,
+  onSnap,
+} = {}) {
   const hudCanvas = document.getElementById("lcd-hud");
   const hudCtx = hudCanvas ? hudCanvas.getContext("2d", { alpha: false }) : null;
   const imgData = hudCtx ? hudCtx.createImageData(LCD_W, LCD_H) : null;
@@ -101,9 +114,7 @@ export function createHudAudio({ onState, onLcdCanvas, onCameraPreset, onLcdThem
   let timerId = null;
   let demoCounter = 1;
   let knobAngle = 0;
-  let connOk = false;
 
-  // Paint initial placeholder boot pattern on LCD so it's never blank
   function paintPlaceholderLcd() {
     if (!hudCtx || !imgData) return;
     const th = LCD_THEMES[themeKey];
@@ -138,7 +149,7 @@ export function createHudAudio({ onState, onLcdCanvas, onCameraPreset, onLcdThem
     const th = LCD_THEMES[themeKey];
     const d = imgData.data;
     for (let y = 0; y < LCD_H; y++) {
-      const rowByteOffset = y * 16; // 128 px / 8 bits = 16 bytes/row
+      const rowByteOffset = y * 16;
       const rowPxOffset = y * LCD_W;
       for (let bx = 0; bx < 16; bx++) {
         const b = bytes[rowByteOffset + bx];
@@ -160,6 +171,55 @@ export function createHudAudio({ onState, onLcdCanvas, onCameraPreset, onLcdThem
   function setText(id, text) {
     const el = document.getElementById(id);
     if (el && el.textContent !== text) el.textContent = text;
+  }
+
+  function updateRenderStatus(info = {}) {
+    const badge = document.getElementById("rtx-badge");
+    const fill = document.getElementById("rtx-conv-fill");
+    const isPt = info.mode === "pathtrace";
+    if (badge) badge.classList.toggle("pathtrace", isPt);
+
+    if (info.gpuName) setText("rtx-gpu-label", info.gpuName);
+    setText("rtx-mode-label", isPt ? "PATH TRACING" : (info.statusLabel || "REALTIME RTX"));
+
+    if (isPt) {
+      const spp = Math.max(0, Math.round(info.samples || 0));
+      const label = info.converged
+        ? `CONVERGED • ${spp} SPP`
+        : (spp === 0 && info.isCompiling ? "COMPILING…" : `${spp} SPP`);
+      setText("rtx-spp-label", label);
+      if (fill) {
+        const cap = Math.max(1, info.maxSamples || 128);
+        const pct = Math.min(100, Math.max(4, (spp / cap) * 100));
+        fill.style.width = `${pct}%`;
+      }
+    } else {
+      const fpsText = typeof info.fps === "number" && info.fps > 0 ? `${Math.round(info.fps)} FPS` : "60HZ HDR";
+      setText("rtx-spp-label", fpsText);
+      if (fill) fill.style.width = "100%";
+    }
+
+    const rtBtn = document.getElementById("btn-raytrace");
+    if (rtBtn) {
+      rtBtn.classList.toggle("active", isPt);
+      rtBtn.textContent = isPt ? "PATH TRACE ● (R)" : "RAY TRACE (R)";
+    }
+    const autoBtn = document.getElementById("btn-autopt");
+    if (autoBtn && typeof info.autoPt === "boolean") {
+      autoBtn.classList.toggle("active-green", info.autoPt);
+      autoBtn.textContent = info.autoPt ? "AUTO-PT: ON" : "AUTO-PT";
+    }
+    const worldBtn = document.getElementById("btn-world");
+    if (worldBtn && info.env) {
+      const label = info.env === "studio" ? "STUDIO" : "GARAGE";
+      worldBtn.textContent = `WORLD: ${label}`;
+      worldBtn.classList.toggle("active-cyan", info.env === "studio");
+    }
+    const glassBtn = document.getElementById("btn-glass");
+    if (glassBtn && typeof info.cutaway === "boolean") {
+      glassBtn.textContent = info.cutaway ? "GLASS: CUT" : "GLASS: ON";
+      glassBtn.classList.toggle("active-cyan", info.cutaway);
+    }
   }
 
   function updateDom(st) {
@@ -210,9 +270,7 @@ export function createHudAudio({ onState, onLcdCanvas, onCameraPreset, onLcdThem
       }
     }
 
-    if (st.lcd_b64) {
-      decodeAndPaintLcd(st.lcd_b64);
-    }
+    if (st.lcd_b64) decodeAndPaintLcd(st.lcd_b64);
 
     if (typeof st.sfx_seq === "number") {
       if (lastSfxSeq === null) {
@@ -233,7 +291,7 @@ export function createHudAudio({ onState, onLcdCanvas, onCameraPreset, onLcdThem
         body: JSON.stringify(payload),
       });
     } catch {
-      // swallow transient offline glitches
+      // ignore transient network glitches
     }
   }
 
@@ -303,6 +361,7 @@ export function createHudAudio({ onState, onLcdCanvas, onCameraPreset, onLcdThem
       if (el) el.addEventListener("click", fn);
     };
 
+    // Arcade & encoder controls
     on("btn-ccw", () => turnEncoder(-1));
     on("btn-cw", () => turnEncoder(1));
     on("btn-click", () => clickEncoder());
@@ -319,6 +378,13 @@ export function createHudAudio({ onState, onLcdCanvas, onCameraPreset, onLcdThem
     on("btn-estop", () => simInput("estop"));
     on("lcd-theme-btn", () => toggleTheme());
     on("mute-btn", () => setMute(!audio.muted));
+
+    // RTX controls
+    on("btn-raytrace", () => { if (onToggleRayTrace) onToggleRayTrace(); });
+    on("btn-autopt", () => { if (onToggleAutoPt) onToggleAutoPt(); });
+    on("btn-world", () => { if (onToggleWorld) onToggleWorld(); });
+    on("btn-glass", () => { if (onToggleGlass) onToggleGlass(); });
+    on("btn-snap", () => { if (onSnap) onSnap(); });
 
     // Interactive rotary encoder drag & wheel
     const knob = document.getElementById("enc-knob");
@@ -376,7 +442,10 @@ export function createHudAudio({ onState, onLcdCanvas, onCameraPreset, onLcdThem
       else if (k === "e") { turnEncoder(1); }
       else if (k === "enter") { e.preventDefault(); clickEncoder(); }
       else if (k === "p") { simInput("win_switch"); }
-      else if (["1", "2", "3", "4", "5", "0"].includes(k)) {
+      else if (k === "r") { if (onToggleRayTrace) onToggleRayTrace(); }
+      else if (k === "g") { if (onToggleWorld) onToggleWorld(); }
+      else if (k === "c") { if (onToggleGlass) onToggleGlass(); }
+      else if (["1", "2", "3", "4", "5", "6", "7", "0"].includes(k)) {
         if (onCameraPreset) onCameraPreset(k);
       }
     });
@@ -389,13 +458,9 @@ export function createHudAudio({ onState, onLcdCanvas, onCameraPreset, onLcdThem
       const res = await fetch("/api/v1/sim_state", { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const st = await res.json();
-      if (!connOk) {
-        connOk = true;
-      }
       updateDom(st);
       if (onState) onState(st);
     } catch {
-      connOk = false;
       setText("conn-label", "OFFLINE");
     } finally {
       inFlight = false;
@@ -406,17 +471,25 @@ export function createHudAudio({ onState, onLcdCanvas, onCameraPreset, onLcdThem
   if (onLcdCanvas) onLcdCanvas(texCanvas);
   bindUi();
 
+  function scheduleNextPoll() {
+    if (!polling) return;
+    const delay = (document.hidden || !document.hasFocus()) ? 250 : 45;
+    timerId = window.setTimeout(async () => {
+      await pollOnce();
+      scheduleNextPoll();
+    }, delay);
+  }
+
   return {
     start() {
       if (polling) return;
       polling = true;
-      pollOnce();
-      timerId = window.setInterval(pollOnce, 33); // ~30 Hz non-overlapping poll
+      pollOnce().finally(scheduleNextPoll);
     },
     stop() {
       polling = false;
       if (timerId !== null) {
-        clearInterval(timerId);
+        clearTimeout(timerId);
         timerId = null;
       }
     },
@@ -424,5 +497,6 @@ export function createHudAudio({ onState, onLcdCanvas, onCameraPreset, onLcdThem
       return texCanvas;
     },
     setMuted: setMute,
+    updateRenderStatus,
   };
 }

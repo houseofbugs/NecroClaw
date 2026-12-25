@@ -1,0 +1,1864 @@
+/**
+ * NecroClaw Precision Mechanical Hardware Digital Twin & Showcase Hero Prizes.
+ *
+ * Path-tracer native (`three-gpu-pathtracer@0.0.23`):
+ *   - Regular `THREE.Mesh` objects sharing `BufferGeometry` and `Material` instances.
+ *   - ZERO `InstancedMesh` usage.
+ *   - Clean outward normals, finite UVs, and physical `opacity: 1.0` for transmissive glass.
+ *   - All geometry is built in CAD right-handed Z-up millimeters (`+X` right, `+D/+Y_cad` depth, `+Z` up).
+ */
+
+const DEG2RAD = Math.PI / 180;
+
+// ---------------------------------------------------------------------------
+// Default STEP Reference (overridden automatically by manifest.step_reference
+// and manifest.hardware_kinematics when present)
+// ---------------------------------------------------------------------------
+const DEFAULT_STEP_REF = {
+  claw_x_mm: 215.0,
+  claw_d_mm: 185.0,
+  gantry_d_mm: 215.0,
+  yoke_top_z_mm: 460.0,
+  spool_pos_mm: [203.0, 197.0, 572.5],
+  spool_radius_mm: 18.0,
+  pulley_radius_mm: 6.3661977,
+  wheel_radius_mm: 10.5,
+  leadscrew_lead_mm: 8.0,
+};
+
+const DEFAULT_2040_MEMBERS = [
+  // 4 Vertical uprights (20x40, long 40mm side along D/Y_cad, spanning Z=20..500? or 20..520)
+  { id: "upright_fl", profile_mm: [20, 40], length_mm: 460, axis: "z", center_mm: [10, 20, 250] },
+  { id: "upright_fr", profile_mm: [20, 40], length_mm: 460, axis: "z", center_mm: [410, 20, 250] },
+  { id: "upright_rl", profile_mm: [20, 40], length_mm: 460, axis: "z", center_mm: [10, 400, 250] },
+  { id: "upright_rr", profile_mm: [20, 40], length_mm: 460, axis: "z", center_mm: [410, 400, 250] },
+  // 4 Lower frame rails (Z=20..60, center Z=40)
+  { id: "lower_left", profile_mm: [20, 40], length_mm: 340, axis: "y", center_mm: [10, 210, 40] },
+  { id: "lower_right", profile_mm: [20, 40], length_mm: 340, axis: "y", center_mm: [410, 210, 40] },
+  { id: "lower_front", profile_mm: [20, 40], length_mm: 380, axis: "x", center_mm: [210, 20, 40] },
+  { id: "lower_rear", profile_mm: [20, 40], length_mm: 380, axis: "x", center_mm: [210, 400, 40] },
+  // 4 Top frame rails (standing 40mm tall Z=[480..520], 20mm wide in X/Y!)
+  { id: "top_left", profile_mm: [20, 40], length_mm: 420, axis: "y", center_mm: [10, 210, 500] },
+  { id: "top_right", profile_mm: [20, 40], length_mm: 420, axis: "y", center_mm: [410, 210, 500] },
+  { id: "top_front", profile_mm: [20, 40], length_mm: 380, axis: "x", center_mm: [210, 20, 500] },
+  { id: "top_rear", profile_mm: [20, 40], length_mm: 380, axis: "x", center_mm: [210, 400, 500] },
+];
+
+const DEFAULT_GANTRY_BEAM = {
+  id: "gantry_x_beam",
+  profile_mm: [20, 20],
+  length_mm: 345.0,
+  axis: "x",
+  center_mm: [215.0, 215.0, 510.0],
+};
+
+const DEFAULT_STEPPERS = [
+  { id: "motor_d_left", pos_mm: [30, 410, 549.3], shaft_dir: [1, 0, 0], parent: "frame" },
+  { id: "motor_d_right", pos_mm: [400, 410, 549.3], shaft_dir: [-1, 0, 0], parent: "frame" },
+  { id: "motor_x_trolley", pos_mm: [9, 227, 566.0], shaft_dir: [0, 1, 0], parent: "gantry" },
+  { id: "motor_y_hoist", pos_mm: [203, 204, 572.5], shaft_dir: [0, -1, 0], parent: "carriage" },
+  { id: "motor_e_claw", pos_mm: [215, 185, 414.0], shaft_dir: [0, 0, -1], parent: "claw_body" },
+];
+
+const DEFAULT_VWHEELS = [
+  // 6 gantry depth wheels rolling along X-axis (3 on left trolley, 3 on right trolley)
+  { id: "gw_l1", pos_mm: [10, 195, 531.5], axis: [1, 0, 0], parent: "gantry" },
+  { id: "gw_l2", pos_mm: [10, 235, 531.5], axis: [1, 0, 0], parent: "gantry" },
+  { id: "gw_l3", pos_mm: [10, 215, 468.5], axis: [1, 0, 0], parent: "gantry" },
+  { id: "gw_r1", pos_mm: [410, 195, 531.5], axis: [1, 0, 0], parent: "gantry" },
+  { id: "gw_r2", pos_mm: [410, 235, 531.5], axis: [1, 0, 0], parent: "gantry" },
+  { id: "gw_r3", pos_mm: [410, 215, 468.5], axis: [1, 0, 0], parent: "gantry" },
+  // 3 carriage X wheels rolling along Y_cad (D) axis
+  { id: "cw_1", pos_mm: [195, 215, 531.5], axis: [0, 1, 0], parent: "carriage" },
+  { id: "cw_2", pos_mm: [235, 215, 531.5], axis: [0, 1, 0], parent: "carriage" },
+  { id: "cw_3", pos_mm: [215, 215, 488.5], axis: [0, 1, 0], parent: "carriage" },
+];
+
+const DEFAULT_F695 = [
+  // 4 front depth idlers (dual stacked on left & right) spinning around X
+  { id: "idl_dl_a", pos_mm: [36, 14, 549.3], axis: [1, 0, 0], parent: "frame", spin_source: "pulley_d_rad" },
+  { id: "idl_dl_b", pos_mm: [41, 14, 549.3], axis: [1, 0, 0], parent: "frame", spin_source: "pulley_d_rad" },
+  { id: "idl_dr_a", pos_mm: [394, 14, 549.3], axis: [1, 0, 0], parent: "frame", spin_source: "pulley_d_rad" },
+  { id: "idl_dr_b", pos_mm: [389, 14, 549.3], axis: [1, 0, 0], parent: "frame", spin_source: "pulley_d_rad" },
+  // 2 right X-gantry idlers spinning around Y_cad
+  { id: "idl_xr_a", pos_mm: [421, 235, 566.0], axis: [0, 1, 0], parent: "gantry", spin_source: "pulley_x_rad" },
+  { id: "idl_xr_b", pos_mm: [421, 240, 566.0], axis: [0, 1, 0], parent: "gantry", spin_source: "pulley_x_rad" },
+  // 1 front hoist outrigger bearing spinning around -Y_cad
+  { id: "idl_hoist", pos_mm: [203, 181, 572.5], axis: [0, -1, 0], parent: "carriage", spin_source: "spool_rad" },
+];
+
+// ---------------------------------------------------------------------------
+// Material helpers (seamless interop with materials_env.js `pbr` or standalone)
+// ---------------------------------------------------------------------------
+function makeSharedMaterials(THREE, pbr) {
+  const tex = pbr?.textures || {};
+  const aluFn = pbr?.createAluMaterial;
+
+  const aluBlack = pbr?.materials?.aluBlack || (aluFn
+    ? aluFn("#1b1f26", { roughness: 0.30, metalness: 0.86, clearcoat: 0.14, clearcoatRoughness: 0.35 })
+    : new THREE.MeshPhysicalMaterial({
+        color: 0x1b1f26,
+        metalness: 0.86,
+        roughness: 0.30,
+        normalMap: tex.brushedAluNormalMap || null,
+        roughnessMap: tex.brushedAluRoughnessMap || null,
+        normalScale: new THREE.Vector2(0.35, 0.35),
+      }));
+
+  const aluRaw = pbr?.materials?.aluRaw || (aluFn
+    ? aluFn("#cfd6df", { roughness: 0.22, metalness: 0.94, clearcoat: 0.08 })
+    : new THREE.MeshPhysicalMaterial({
+        color: 0xcfd6df,
+        metalness: 0.94,
+        roughness: 0.22,
+        normalMap: tex.brushedAluNormalMap || null,
+        normalScale: new THREE.Vector2(0.28, 0.28),
+      }));
+
+  const chrome = pbr?.materials?.chrome || new THREE.MeshPhysicalMaterial({
+    color: 0xe6ecf2,
+    metalness: 1.0,
+    roughness: 0.08,
+    envMapIntensity: 1.6,
+  });
+
+  const stainless = pbr?.materials?.steel || new THREE.MeshPhysicalMaterial({
+    color: 0xc4ccd4,
+    metalness: 0.94,
+    roughness: 0.24,
+    envMapIntensity: 1.35,
+  });
+
+  const darkBolt = new THREE.MeshStandardMaterial({
+    color: 0x262b33,
+    metalness: 0.82,
+    roughness: 0.38,
+  });
+
+  const pomDelrin = pbr?.materials?.pomWheel || new THREE.MeshPhysicalMaterial({
+    color: 0x16191e,
+    metalness: 0.04,
+    roughness: 0.30,
+    clearcoat: 0.38,
+    clearcoatRoughness: 0.26,
+  });
+
+  const rubberSeal = new THREE.MeshStandardMaterial({
+    color: 0x141518,
+    metalness: 0.02,
+    roughness: 0.82,
+  });
+
+  const stepperIron = new THREE.MeshStandardMaterial({
+    color: 0x17191d,
+    metalness: 0.52,
+    roughness: 0.48,
+    normalMap: tex.brushedAluNormalMap || null,
+    normalScale: new THREE.Vector2(0.22, 0.22),
+  });
+
+  const jstWhite = new THREE.MeshPhysicalMaterial({
+    color: 0xebeae4,
+    metalness: 0.02,
+    roughness: 0.42,
+    clearcoat: 0.15,
+  });
+
+  const brass = pbr?.materials?.brass || new THREE.MeshPhysicalMaterial({
+    color: 0xd9a843,
+    metalness: 0.96,
+    roughness: 0.19,
+    envMapIntensity: 1.5,
+  });
+
+  const plumElastomer = new THREE.MeshStandardMaterial({
+    color: 0xc42938,
+    metalness: 0.04,
+    roughness: 0.58,
+  });
+
+  const cableSheath = new THREE.MeshPhysicalMaterial({
+    color: 0x191d22,
+    metalness: 0.06,
+    roughness: 0.44,
+    clearcoat: 0.25,
+    clearcoatRoughness: 0.40,
+  });
+
+  const makeBeltMaterial = () => {
+    let nMap = null;
+    let bMap = null;
+    if (tex.gt2BeltNormalMap) {
+      nMap = tex.gt2BeltNormalMap.clone();
+      nMap.wrapS = THREE.RepeatWrapping;
+      nMap.wrapT = THREE.RepeatWrapping;
+      nMap.needsUpdate = true;
+    }
+    if (tex.gt2BeltBumpMap) {
+      bMap = tex.gt2BeltBumpMap.clone();
+      bMap.wrapS = THREE.RepeatWrapping;
+      bMap.wrapT = THREE.RepeatWrapping;
+      bMap.needsUpdate = true;
+    }
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x1c1e22,
+      metalness: 0.08,
+      roughness: 0.72,
+      normalMap: nMap,
+      bumpMap: bMap,
+      bumpScale: 0.55,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+    });
+    return { mat, maps: [nMap, bMap].filter(Boolean) };
+  };
+
+  return {
+    aluBlack,
+    aluRaw,
+    chrome,
+    stainless,
+    darkBolt,
+    pomDelrin,
+    rubberSeal,
+    stepperIron,
+    jstWhite,
+    brass,
+    plumElastomer,
+    cableSheath,
+    makeBeltMaterial,
+  };
+}
+
+function orientZToVector(THREE, obj, dir) {
+  const v = new THREE.Vector3(dir[0], dir[1], dir[2]);
+  if (v.lengthSq() < 1e-8) return;
+  v.normalize();
+  const zAxis = new THREE.Vector3(0, 0, 1);
+  obj.quaternion.setFromUnitVectors(zAxis, v);
+}
+
+// ---------------------------------------------------------------------------
+// 1. True Grooved OpenBuilds V-Slot 2020 & 2040 Extrusions
+// ---------------------------------------------------------------------------
+function appendVSlotEdge(pts, p0, p1, slotCenters) {
+  // Vector along edge and inward normal (assuming CCW outer perimeter)
+  const dx = p1[0] - p0[0];
+  const dy = p1[1] - p0[1];
+  const len = Math.hypot(dx, dy);
+  const tx = dx / len;
+  const ty = dy / len;
+  // Left-hand normal points inward for CCW polygon
+  const nx = -ty;
+  const ny = tx;
+
+  const at = (s, d) => [p0[0] + tx * s + nx * d, p0[1] + ty * s + ny * d];
+
+  const sorted = [...slotCenters].sort((a, b) => a - b);
+  for (const sc of sorted) {
+    // 6.2mm V-slot neck (±3.1), 45° outer V-chamfer (±4.55 -> ±3.1 @ depth 1.45), inner T-cavity (±5.5)
+    pts.push(at(sc - 4.55, 0.0));
+    pts.push(at(sc - 3.10, 1.45));
+    pts.push(at(sc - 3.10, 2.45));
+    pts.push(at(sc - 5.50, 2.45));
+    pts.push(at(sc - 5.50, 4.75));
+    pts.push(at(sc - 2.60, 6.20));
+    pts.push(at(sc + 2.60, 6.20));
+    pts.push(at(sc + 5.50, 4.75));
+    pts.push(at(sc + 5.50, 2.45));
+    pts.push(at(sc + 3.10, 2.45));
+    pts.push(at(sc + 3.10, 1.45));
+    pts.push(at(sc + 4.55, 0.0));
+  }
+}
+
+export function buildVSlotShape(THREE, widthMm = 20, heightMm = 40) {
+  const hw = widthMm * 0.5;
+  const hh = heightMm * 0.5;
+  const ch = 1.4; // outer corner chamfer
+
+  const xSlots = widthMm >= 39 ? [widthMm * 0.25, widthMm * 0.75] : [widthMm * 0.5];
+  const ySlots = heightMm >= 39 ? [heightMm * 0.25, heightMm * 0.75] : [heightMm * 0.5];
+
+  const pts = [];
+  // Bottom edge (-hw,-hh -> +hw,-hh), CCW
+  pts.push([-hw + ch, -hh]);
+  appendVSlotEdge(pts, [-hw, -hh], [hw, -hh], xSlots);
+  pts.push([hw - ch, -hh]);
+
+  // Right edge (+hw,-hh -> +hw,+hh)
+  pts.push([hw, -hh + ch]);
+  appendVSlotEdge(pts, [hw, -hh], [hw, hh], ySlots);
+  pts.push([hw, hh - ch]);
+
+  // Top edge (+hw,+hh -> -hw,+hh)
+  pts.push([hw - ch, hh]);
+  appendVSlotEdge(pts, [hw, hh], [-hw, hh], xSlots);
+  pts.push([-hw + ch, hh]);
+
+  // Left edge (-hw,+hh -> -hw,-hh)
+  pts.push([-hw, hh - ch]);
+  appendVSlotEdge(pts, [-hw, hh], [-hw, -hh], ySlots);
+  pts.push([-hw, -hh + ch]);
+
+  const shape = new THREE.Shape();
+  shape.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) {
+    shape.lineTo(pts[i][0], pts[i][1]);
+  }
+  shape.closePath();
+
+  // Internal M5 tap bores (r = 2.5mm)
+  const addCircleHole = (cx, cy, r, segs = 14) => {
+    const hole = new THREE.Path();
+    hole.absarc(cx, cy, r, 0, Math.PI * 2, true);
+    shape.holes.push(hole);
+  };
+
+  if (widthMm < 25 && heightMm < 25) {
+    addCircleHole(0, 0, 2.5);
+  } else if (heightMm >= 39 && widthMm < 25) {
+    addCircleHole(0, -10, 2.5);
+    addCircleHole(0, 10, 2.5);
+    // Lightweighting central hollow chamber between the two 20mm sections
+    const web = new THREE.Path();
+    web.moveTo(-2.7, -3.2);
+    web.lineTo(-2.7, 3.2);
+    web.lineTo(2.7, 3.2);
+    web.lineTo(2.7, -3.2);
+    web.closePath();
+    shape.holes.push(web);
+  } else if (widthMm >= 39 && heightMm < 25) {
+    addCircleHole(-10, 0, 2.5);
+    addCircleHole(10, 0, 2.5);
+    const web = new THREE.Path();
+    web.moveTo(-3.2, -2.7);
+    web.lineTo(-3.2, 2.7);
+    web.lineTo(3.2, 2.7);
+    web.lineTo(3.2, -2.7);
+    web.closePath();
+    shape.holes.push(web);
+  }
+
+  return shape;
+}
+
+/**
+ * Creates a true grooved V-slot extrusion centered at origin, running along local Z.
+ * Material array: [rawAluminumEndCaps, anodizedBlackWalls].
+ */
+export function createVSlotExtrusion(THREE, widthMm, heightMm, lengthMm, mats) {
+  const shape = buildVSlotShape(THREE, widthMm, heightMm);
+  const geom = new THREE.ExtrudeGeometry(shape, {
+    depth: lengthMm,
+    bevelEnabled: false,
+    curveSegments: 10,
+  });
+  geom.translate(0, 0, -lengthMm * 0.5);
+  geom.computeVertexNormals();
+
+  // Scale UVs on extruded walls so brushed metal texture runs cleanly along the extrusion
+  const uv = geom.attributes.uv;
+  if (uv) {
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(i, uv.getX(i) * 0.04, uv.getY(i) * 0.04);
+    }
+    uv.needsUpdate = true;
+  }
+
+  const endMat = mats?.aluRaw || new THREE.MeshStandardMaterial({ color: 0xcfd6df, metalness: 0.94, roughness: 0.22 });
+  const wallMat = mats?.aluBlack || new THREE.MeshStandardMaterial({ color: 0x1b1f26, metalness: 0.86, roughness: 0.30 });
+  // ExtrudeGeometry group 0 = caps, group 1 = walls
+  const mesh = new THREE.Mesh(geom, [endMat, wallMat]);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.name = `vslot_${widthMm}x${heightMm}_${Math.round(lengthMm)}`;
+  return mesh;
+}
+
+// ---------------------------------------------------------------------------
+// 2. Rolling POM Delrin Solid V-Slot Wheel (23.9mm OD, 625ZZ + M5 hardware)
+// ---------------------------------------------------------------------------
+function createVWheelSharedAssets(THREE, mats) {
+  const profile = [
+    new THREE.Vector2(8.0, -5.1),
+    new THREE.Vector2(9.2, -5.1),
+    new THREE.Vector2(11.95, -2.35),
+    new THREE.Vector2(11.95, -1.35),
+    new THREE.Vector2(11.72, -1.15),
+    new THREE.Vector2(11.72, 1.15),
+    new THREE.Vector2(11.95, 1.35),
+    new THREE.Vector2(11.95, 2.35),
+    new THREE.Vector2(9.2, 5.1),
+    new THREE.Vector2(8.0, 5.1),
+    new THREE.Vector2(8.0, -5.1),
+  ];
+  const tireGeo = new THREE.LatheGeometry(profile, 28);
+  tireGeo.rotateX(Math.PI / 2); // Lathe Y -> local Z axle
+  tireGeo.computeVertexNormals();
+
+  // 625ZZ bearing outer/inner rings (16mm OD, 5mm ID, 10.2mm dual stack)
+  const bearingGeo = new THREE.CylinderGeometry(8.0, 8.0, 10.0, 22);
+  bearingGeo.rotateX(Math.PI / 2);
+
+  const shieldGeo = new THREE.CylinderGeometry(6.8, 6.8, 10.35, 20);
+  shieldGeo.rotateX(Math.PI / 2);
+
+  const innerRaceGeo = new THREE.CylinderGeometry(3.8, 3.8, 10.6, 16);
+  innerRaceGeo.rotateX(Math.PI / 2);
+
+  const boltHeadGeo = new THREE.CylinderGeometry(4.25, 4.25, 5.0, 16);
+  boltHeadGeo.rotateX(Math.PI / 2);
+
+  const boltHexGeo = new THREE.CylinderGeometry(2.1, 2.1, 1.4, 6);
+  boltHexGeo.rotateX(Math.PI / 2);
+
+  const nutGeo = new THREE.CylinderGeometry(4.5, 4.5, 5.0, 6);
+  nutGeo.rotateX(Math.PI / 2);
+
+  const shimGeo = new THREE.CylinderGeometry(5.0, 5.0, 1.0, 14);
+  shimGeo.rotateX(Math.PI / 2);
+
+  // Small radial laser mark on tire face so rolling spin is visibly clear
+  const markGeo = new THREE.BoxGeometry(2.0, 3.2, 10.55);
+
+  return { tireGeo, bearingGeo, shieldGeo, innerRaceGeo, boltHeadGeo, boltHexGeo, nutGeo, shimGeo, markGeo, mats };
+}
+
+export function createVWheel(THREE, shared) {
+  const root = new THREE.Group();
+  root.name = "v_slot_wheel";
+
+  const spinGroup = new THREE.Group();
+  root.add(spinGroup);
+
+  const tire = new THREE.Mesh(shared.tireGeo, shared.mats.pomDelrin);
+  tire.castShadow = true;
+  tire.receiveShadow = true;
+  spinGroup.add(tire);
+
+  const bearing = new THREE.Mesh(shared.bearingGeo, shared.mats.chrome);
+  spinGroup.add(bearing);
+
+  const shield = new THREE.Mesh(shared.shieldGeo, shared.mats.stainless);
+  spinGroup.add(shield);
+
+  const innerRace = new THREE.Mesh(shared.innerRaceGeo, shared.mats.chrome);
+  spinGroup.add(innerRace);
+
+  // Subtle tick notch to read wheel rotation smoothly in close-ups
+  const mark = new THREE.Mesh(shared.markGeo, shared.mats.darkBolt);
+  mark.position.set(0, 8.8, 0);
+  spinGroup.add(mark);
+
+  // Stationary M5 stainless socket-head bolt & nyloc nut
+  const boltHead = new THREE.Mesh(shared.boltHeadGeo, shared.mats.stainless);
+  boltHead.position.z = 8.4;
+  boltHead.castShadow = true;
+  root.add(boltHead);
+
+  const boltHex = new THREE.Mesh(shared.boltHexGeo, shared.mats.darkBolt);
+  boltHex.position.z = 10.5;
+  root.add(boltHex);
+
+  const shim = new THREE.Mesh(shared.shimGeo, shared.mats.stainless);
+  shim.position.z = 5.6;
+  root.add(shim);
+
+  const nut = new THREE.Mesh(shared.nutGeo, shared.mats.stainless);
+  nut.position.z = -8.4;
+  root.add(nut);
+
+  return { root, spinGroup, ssrMeshes: [bearing, boltHead, nut] };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Spinning F695-2RS Flanged Idler Bearing (13mm OD, 15mm flange, 5mm ID)
+// ---------------------------------------------------------------------------
+function createF695SharedAssets(THREE, mats) {
+  const flangeGeo = new THREE.CylinderGeometry(7.5, 7.5, 1.0, 24);
+  flangeGeo.rotateX(Math.PI / 2);
+
+  const outerRaceGeo = new THREE.CylinderGeometry(6.5, 6.5, 4.0, 24);
+  outerRaceGeo.rotateX(Math.PI / 2);
+
+  const sealGeo = new THREE.CylinderGeometry(5.6, 5.6, 4.18, 22);
+  sealGeo.rotateX(Math.PI / 2);
+
+  const innerRaceGeo = new THREE.CylinderGeometry(3.6, 3.6, 4.35, 18);
+  innerRaceGeo.rotateX(Math.PI / 2);
+
+  const boltGeo = new THREE.CylinderGeometry(4.0, 4.0, 4.5, 14);
+  boltGeo.rotateX(Math.PI / 2);
+
+  const hexGeo = new THREE.CylinderGeometry(2.0, 2.0, 1.2, 6);
+  hexGeo.rotateX(Math.PI / 2);
+
+  const tickGeo = new THREE.BoxGeometry(1.1, 2.0, 1.3);
+
+  return { flangeGeo, outerRaceGeo, sealGeo, innerRaceGeo, boltGeo, hexGeo, tickGeo, mats };
+}
+
+export function createF695Bearing(THREE, shared) {
+  const root = new THREE.Group();
+  root.name = "f695_2rs_bearing";
+
+  const spinGroup = new THREE.Group();
+  root.add(spinGroup);
+
+  const flange = new THREE.Mesh(shared.flangeGeo, shared.mats.chrome);
+  flange.position.z = -1.5;
+  flange.castShadow = true;
+  spinGroup.add(flange);
+
+  const outer = new THREE.Mesh(shared.outerRaceGeo, shared.mats.chrome);
+  outer.castShadow = true;
+  spinGroup.add(outer);
+
+  const seal = new THREE.Mesh(shared.sealGeo, shared.mats.rubberSeal);
+  spinGroup.add(seal);
+
+  const inner = new THREE.Mesh(shared.innerRaceGeo, shared.mats.chrome);
+  spinGroup.add(inner);
+
+  const tick = new THREE.Mesh(shared.tickGeo, shared.mats.stainless);
+  tick.position.set(0, 4.6, 1.75);
+  spinGroup.add(tick);
+
+  const bolt = new THREE.Mesh(shared.boltGeo, shared.mats.stainless);
+  bolt.position.z = 4.2;
+  root.add(bolt);
+
+  const hex = new THREE.Mesh(shared.hexGeo, shared.mats.darkBolt);
+  hex.position.z = 6.1;
+  root.add(hex);
+
+  return { root, spinGroup, ssrMeshes: [flange, outer, bolt] };
+}
+
+// ---------------------------------------------------------------------------
+// 4. Detailed NEMA-17 42-34 Stepper Motor (local +Z shaft, mounting face Z=0)
+// ---------------------------------------------------------------------------
+function makeChamferedSquareShape(THREE, size = 42.3, chamfer = 5.0) {
+  const h = size * 0.5;
+  const c = chamfer;
+  const s = new THREE.Shape();
+  s.moveTo(-h + c, -h);
+  s.lineTo(h - c, -h);
+  s.lineTo(h, -h + c);
+  s.lineTo(h, h - c);
+  s.lineTo(h - c, h);
+  s.lineTo(-h + c, h);
+  s.lineTo(-h, h - c);
+  s.lineTo(-h, -h + c);
+  s.closePath();
+  return s;
+}
+
+function createNema17SharedAssets(THREE, mats) {
+  const endShape = makeChamferedSquareShape(THREE, 42.2, 4.8);
+  const endcapGeo = new THREE.ExtrudeGeometry(endShape, { depth: 8.0, bevelEnabled: true, bevelThickness: 0.5, bevelSize: 0.4, bevelSegments: 2 });
+  endcapGeo.translate(0, 0, -4.0);
+  endcapGeo.computeVertexNormals();
+
+  const statorShape = makeChamferedSquareShape(THREE, 41.6, 5.4);
+  const statorGeo = new THREE.ExtrudeGeometry(statorShape, { depth: 18.0, bevelEnabled: false });
+  statorGeo.translate(0, 0, -9.0);
+  statorGeo.computeVertexNormals();
+
+  const pilotGeo = new THREE.CylinderGeometry(11.0, 11.0, 2.0, 28);
+  pilotGeo.rotateX(Math.PI / 2);
+
+  const shaftGeo = new THREE.CylinderGeometry(2.5, 2.5, 20.0, 18);
+  shaftGeo.rotateX(Math.PI / 2);
+
+  const boltGeo = new THREE.CylinderGeometry(2.6, 2.6, 3.0, 12);
+  boltGeo.rotateX(Math.PI / 2);
+
+  const boltHexGeo = new THREE.CylinderGeometry(1.2, 1.2, 1.2, 6);
+  boltHexGeo.rotateX(Math.PI / 2);
+
+  const jstGeo = new THREE.BoxGeometry(16.0, 7.6, 6.2);
+  const jstPinGeo = new THREE.BoxGeometry(0.8, 2.8, 0.8);
+
+  return { endcapGeo, statorGeo, pilotGeo, shaftGeo, boltGeo, boltHexGeo, jstGeo, jstPinGeo, mats };
+}
+
+export function createNema17(THREE, shared) {
+  const root = new THREE.Group();
+  root.name = "nema17_42_34";
+
+  // Front aluminum endcap (Z = -4, face near Z=0)
+  const frontCap = new THREE.Mesh(shared.endcapGeo, shared.mats.aluRaw);
+  frontCap.position.z = -4.0;
+  frontCap.castShadow = true;
+  frontCap.receiveShadow = true;
+  root.add(frontCap);
+
+  // Black laminated stator iron core (Z = -17)
+  const stator = new THREE.Mesh(shared.statorGeo, shared.mats.stepperIron);
+  stator.position.z = -17.0;
+  stator.castShadow = true;
+  stator.receiveShadow = true;
+  root.add(stator);
+
+  // Rear aluminum endcap (Z = -30)
+  const rearCap = new THREE.Mesh(shared.endcapGeo, shared.mats.aluRaw);
+  rearCap.position.z = -30.0;
+  rearCap.castShadow = true;
+  rearCap.receiveShadow = true;
+  root.add(rearCap);
+
+  // 22mm pilot boss
+  const pilot = new THREE.Mesh(shared.pilotGeo, shared.mats.aluRaw);
+  pilot.position.z = 1.0;
+  root.add(pilot);
+
+  // 5mm chrome motor shaft
+  const shaft = new THREE.Mesh(shared.shaftGeo, shared.mats.chrome);
+  shaft.position.z = 10.0;
+  shaft.castShadow = true;
+  root.add(shaft);
+
+  // 4x M3 corner bolts on 31mm bolt square
+  for (const sx of [-15.5, 15.5]) {
+    for (const sy of [-15.5, 15.5]) {
+      const b = new THREE.Mesh(shared.boltGeo, shared.mats.stainless);
+      b.position.set(sx, sy, -35.0);
+      root.add(b);
+      const h = new THREE.Mesh(shared.boltHexGeo, shared.mats.darkBolt);
+      h.position.set(sx, sy, -36.2);
+      root.add(h);
+    }
+  }
+
+  // White JST-XH 6-pin connector protruding on +Y side of rear endcap
+  const jst = new THREE.Mesh(shared.jstGeo, shared.mats.jstWhite);
+  jst.position.set(0, 22.8, -30.0);
+  root.add(jst);
+
+  for (let i = 0; i < 6; i++) {
+    const pin = new THREE.Mesh(shared.jstPinGeo, shared.mats.brass);
+    pin.position.set(-5.0 + i * 2.0, 25.0, -30.0);
+    root.add(pin);
+  }
+
+  return { root, shaft, ssrMeshes: [frontCap, rearCap, shaft] };
+}
+
+// ---------------------------------------------------------------------------
+// 5. True Helical Trapezoidal T8x8 Leadscrew + Flanged 4-Bolt Brass Nut
+// ---------------------------------------------------------------------------
+export function createT8Leadscrew(THREE, mats, lengthMm = 54.0) {
+  const segR = 28;
+  const segZ = Math.max(48, Math.round(lengthMm * 1.4));
+  const geom = new THREE.CylinderGeometry(3.65, 3.65, lengthMm, segR, segZ, false);
+  geom.rotateX(Math.PI / 2); // Align screw axis along CAD Z
+
+  const pos = geom.attributes.position;
+  const lead = 8.0; // T8x8 (4-start, 2mm pitch, 8mm lead)
+  const starts = 4;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const r = Math.hypot(x, y);
+    if (r < 0.8) continue; // preserve end cap centers
+    const theta = Math.atan2(y, x);
+    // Normalized sawtooth/trapezoid wave along 4-start helix
+    const phase = ((starts * theta) / (Math.PI * 2) + z / lead) % 1;
+    const ph = phase < 0 ? phase + 1 : phase;
+    let trap = 0;
+    if (ph < 0.22) trap = ph / 0.22;
+    else if (ph < 0.50) trap = 1.0;
+    else if (ph < 0.72) trap = 1.0 - (ph - 0.50) / 0.22;
+    else trap = 0.0;
+    const nr = 3.22 + trap * 0.78; // 6.44mm root to 8.0mm OD
+    pos.setX(i, (x / r) * nr);
+    pos.setY(i, (y / r) * nr);
+  }
+  pos.needsUpdate = true;
+  geom.computeVertexNormals();
+
+  const mesh = new THREE.Mesh(geom, mats.stainless);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.name = "t8x8_leadscrew";
+  return mesh;
+}
+
+export function createT8BrassNut(THREE, mats) {
+  const g = new THREE.Group();
+  g.name = "t8_brass_nut";
+
+  const flange = new THREE.Mesh(new THREE.CylinderGeometry(11.0, 11.0, 3.5, 24).rotateX(Math.PI / 2), mats.brass);
+  flange.position.z = 5.0;
+  flange.castShadow = true;
+  g.add(flange);
+
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 5.2, 13.5, 20).rotateX(Math.PI / 2), mats.brass);
+  barrel.position.z = 0.0;
+  barrel.castShadow = true;
+  g.add(barrel);
+
+  const hole = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 3.8, 14.0, 16).rotateX(Math.PI / 2), mats.darkBolt);
+  g.add(hole);
+
+  const m3HeadGeo = new THREE.CylinderGeometry(2.1, 2.1, 2.2, 12).rotateX(Math.PI / 2);
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2 + Math.PI / 4;
+    const bolt = new THREE.Mesh(m3HeadGeo, mats.stainless);
+    bolt.position.set(Math.cos(a) * 8.0, Math.sin(a) * 8.0, 7.6);
+    g.add(bolt);
+  }
+  return g;
+}
+
+// ---------------------------------------------------------------------------
+// 6. 5->8mm Aluminum Helical/Plum Jaw Coupler (OD 19mm, length 25mm)
+// ---------------------------------------------------------------------------
+export function createPlumCoupler(THREE, mats) {
+  const g = new THREE.Group();
+  g.name = "plum_coupler_5to8";
+
+  const hubGeo = new THREE.CylinderGeometry(9.5, 9.5, 9.5, 26).rotateX(Math.PI / 2);
+  const jawGeo = new THREE.BoxGeometry(5.8, 4.6, 7.0);
+  const clampBoltGeo = new THREE.CylinderGeometry(1.9, 1.9, 3.4, 12).rotateZ(Math.PI / 2);
+
+  // Upper aluminum hub (connects to motor 5mm shaft)
+  const topHub = new THREE.Mesh(hubGeo, mats.aluRaw);
+  topHub.position.z = 7.8;
+  topHub.castShadow = true;
+  g.add(topHub);
+
+  // Lower aluminum hub (connects to T8 8mm screw)
+  const botHub = new THREE.Mesh(hubGeo, mats.aluRaw);
+  botHub.position.z = -7.8;
+  botHub.castShadow = true;
+  g.add(botHub);
+
+  // Polyurethane crimson spider elastomer core
+  const spider = new THREE.Mesh(new THREE.CylinderGeometry(9.2, 9.2, 7.2, 22).rotateX(Math.PI / 2), mats.plumElastomer);
+  spider.castShadow = true;
+  g.add(spider);
+
+  // 3 interlocking jaws per hub offset 60°
+  for (let i = 0; i < 3; i++) {
+    const a1 = (i * Math.PI * 2) / 3;
+    const j1 = new THREE.Mesh(jawGeo, mats.aluRaw);
+    j1.position.set(Math.cos(a1) * 6.8, Math.sin(a1) * 6.8, 1.2);
+    j1.rotation.z = a1;
+    g.add(j1);
+
+    const a2 = a1 + Math.PI / 3;
+    const j2 = new THREE.Mesh(jawGeo, mats.aluRaw);
+    j2.position.set(Math.cos(a2) * 6.8, Math.sin(a2) * 6.8, -1.2);
+    j2.rotation.z = a2;
+    g.add(j2);
+  }
+
+  // Clamp bolts
+  const bTop = new THREE.Mesh(clampBoltGeo, mats.stainless);
+  bTop.position.set(9.2, 0, 8.2);
+  g.add(bTop);
+  const bBot = new THREE.Mesh(clampBoltGeo, mats.stainless);
+  bBot.position.set(-9.2, 0, -8.2);
+  g.add(bBot);
+
+  return g;
+}
+
+// ---------------------------------------------------------------------------
+// Fastener helper (M5x45 & M5x16 stainless socket-head screws)
+// ---------------------------------------------------------------------------
+function createSocketBoltAssets(THREE, mats) {
+  const headGeo = new THREE.CylinderGeometry(4.25, 4.25, 5.0, 14).rotateX(Math.PI / 2);
+  const hexGeo = new THREE.CylinderGeometry(2.0, 2.0, 1.2, 6).rotateX(Math.PI / 2);
+  const shankGeo45 = new THREE.CylinderGeometry(2.4, 2.4, 45.0, 10).rotateX(Math.PI / 2);
+  const shankGeo16 = new THREE.CylinderGeometry(2.4, 2.4, 16.0, 10).rotateX(Math.PI / 2);
+  return { headGeo, hexGeo, shankGeo45, shankGeo16, mats };
+}
+
+function makeSocketBolt(THREE, assets, lengthType = "45", showShank = false) {
+  const g = new THREE.Group();
+  const head = new THREE.Mesh(assets.headGeo, assets.mats.stainless);
+  head.position.z = 2.5;
+  g.add(head);
+  const hex = new THREE.Mesh(assets.hexGeo, assets.mats.darkBolt);
+  hex.position.z = 4.55;
+  g.add(hex);
+  if (showShank) {
+    const len = lengthType === "45" ? 45.0 : 16.0;
+    const shank = new THREE.Mesh(lengthType === "45" ? assets.shankGeo45 : assets.shankGeo16, assets.mats.stainless);
+    shank.position.z = -len * 0.5;
+    g.add(shank);
+  }
+  return g;
+}
+
+// ---------------------------------------------------------------------------
+// Closed-loop 3D GT2 6mm toothed belt ribbon geometry with arc-length UVs
+// ---------------------------------------------------------------------------
+function createBeltLoopGeometry(THREE, p0, r0, p1, r1, beltWidth = 6.0, beltThick = 1.38) {
+  // Builds loop in local XY plane (width along Z), then caller rotates to match CAD axis
+  const dx = p1[0] - p0[0];
+  const dy = p1[1] - p0[1];
+  const dist = Math.hypot(dx, dy);
+  const baseAngle = Math.atan2(dy, dx);
+
+  // Sample centerline contour: arc around p1 (-pi/2 -> +pi/2), straight back, arc around p0 (+pi/2 -> +3pi/2)
+  const samples = [];
+  const arcSegs = 16;
+  const rMid0 = r0 + beltThick * 0.5;
+  const rMid1 = r1 + beltThick * 0.5;
+
+  for (let i = 0; i <= arcSegs; i++) {
+    const a = baseAngle - Math.PI / 2 + (Math.PI * i) / arcSegs;
+    samples.push({ x: p1[0] + Math.cos(a) * rMid1, y: p1[1] + Math.sin(a) * rMid1, nx: Math.cos(a), ny: Math.sin(a) });
+  }
+  const topSteps = Math.max(4, Math.round(dist / 24));
+  for (let i = 1; i < topSteps; i++) {
+    const t = i / topSteps;
+    const a = baseAngle + Math.PI / 2;
+    const sx = p1[0] + (p0[0] - p1[0]) * t + Math.cos(a) * (rMid1 + (rMid0 - rMid1) * t);
+    const sy = p1[1] + (p0[1] - p1[1]) * t + Math.sin(a) * (rMid1 + (rMid0 - rMid1) * t);
+    samples.push({ x: sx, y: sy, nx: Math.cos(a), ny: Math.sin(a) });
+  }
+  for (let i = 0; i <= arcSegs; i++) {
+    const a = baseAngle + Math.PI / 2 + (Math.PI * i) / arcSegs;
+    samples.push({ x: p0[0] + Math.cos(a) * rMid0, y: p0[1] + Math.sin(a) * rMid0, nx: Math.cos(a), ny: Math.sin(a) });
+  }
+  for (let i = 1; i < topSteps; i++) {
+    const t = i / topSteps;
+    const a = baseAngle - Math.PI / 2;
+    const sx = p0[0] + (p1[0] - p0[0]) * t + Math.cos(a) * (rMid0 + (rMid1 - rMid0) * t);
+    const sy = p0[1] + (p1[1] - p0[1]) * t + Math.sin(a) * (rMid0 + (rMid1 - rMid0) * t);
+    samples.push({ x: sx, y: sy, nx: Math.cos(a), ny: Math.sin(a) });
+  }
+
+  // Close loop
+  const n = samples.length;
+  const arcLen = new Float32Array(n + 1);
+  for (let i = 1; i <= n; i++) {
+    const a = samples[i - 1];
+    const b = samples[i % n];
+    arcLen[i] = arcLen[i - 1] + Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  const totalLen = arcLen[n];
+  const hw = beltWidth * 0.5;
+  const ht = beltThick * 0.5;
+
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+
+  // 4-sided rectangular cross-section swept along samples
+  // Corners per slice: 0=outer-negZ, 1=outer-posZ, 2=inner-posZ, 3=inner-negZ
+  for (let i = 0; i <= n; i++) {
+    const s = samples[i % n];
+    const u = arcLen[i] / 32.0; // 16 GT2 teeth @ 2.0mm pitch per texture repeat
+    const c = [
+      [s.x + s.nx * ht, s.y + s.ny * ht, -hw, 0],
+      [s.x + s.nx * ht, s.y + s.ny * ht, hw, 1],
+      [s.x - s.nx * ht, s.y - s.ny * ht, hw, 0],
+      [s.x - s.nx * ht, s.y - s.ny * ht, -hw, 1],
+    ];
+    for (let k = 0; k < 4; k++) {
+      positions.push(c[k][0], c[k][1], c[k][2]);
+      uvs.push(u, c[k][3]);
+    }
+  }
+
+  for (let i = 0; i < n; i++) {
+    const a = i * 4;
+    const b = (i + 1) * 4;
+    for (let k = 0; k < 4; k++) {
+      const k2 = (k + 1) % 4;
+      indices.push(a + k, b + k, b + k2);
+      indices.push(a + k, b + k2, a + k2);
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geom.setIndex(indices);
+  geom.computeVertexNormals();
+  return { geom, totalLen };
+}
+
+// ---------------------------------------------------------------------------
+// Helper to normalize heterogeneous hardware_kinematics entry shapes
+// ---------------------------------------------------------------------------
+function getPos(item, fallback = [0, 0, 0]) {
+  return item?.body_center_mm || item?.pos_mm || item?.center_mm || item?.position_mm || fallback;
+}
+
+function getAxis(item, fallback = [0, 0, 1]) {
+  return item?.shaft_axis || item?.z_axis || item?.axis_cad || item?.axis || item?.shaft_dir || fallback;
+}
+
+// ---------------------------------------------------------------------------
+// Main Hardware Twin Builder
+// ---------------------------------------------------------------------------
+export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups = {} }) {
+  const stepRef = Object.assign({}, DEFAULT_STEP_REF, manifest?.step_reference || {});
+  const hk = manifest?.hardware_kinematics || {};
+  const fe = manifest?.frame_extrusions || {};
+
+  const frameGroup = groups.frameGroup || new THREE.Group();
+  const gantryGroup = groups.gantryGroup || new THREE.Group();
+  const carriageGroup = groups.carriageGroup || new THREE.Group();
+  const clawBodyGroup = groups.clawBodyGroup || new THREE.Group();
+  const nutCarrierGroup = groups.nutCarrierGroup || new THREE.Group();
+
+  // Optional parent origin overrides (defaults locked 1:1 to manifest.step_reference.parent_origins_mm)
+  const stepParents = stepRef.parent_origins_mm || {};
+  const groupOrigins = {
+    frame: stepParents.frame || [0, 0, 0],
+    gantry: stepParents.gantry || [0, stepRef.gantry_d_mm, 0],
+    carriage: stepParents.carriage || [stepRef.claw_x_mm, stepRef.gantry_d_mm, 0],
+    claw_body: stepParents.claw_body || [stepRef.claw_x_mm, stepRef.claw_d_mm, stepRef.yoke_top_z_mm],
+    nut_carrier: stepParents.nut_carrier || [stepRef.claw_x_mm, stepRef.claw_d_mm, 356.79],
+    ...(groups.origins || {}),
+  };
+
+  const parentMap = {
+    frame: frameGroup,
+    gantry: gantryGroup,
+    carriage: carriageGroup,
+    claw_body: clawBodyGroup,
+    nut_carrier: nutCarrierGroup,
+  };
+
+  function placeInParent(obj, worldPos, parentName = "frame") {
+    const pName = parentMap[parentName] ? parentName : "frame";
+    const origin = groupOrigins[pName] || [0, 0, 0];
+    obj.position.set(worldPos[0] - origin[0], worldPos[1] - origin[1], worldPos[2] - origin[2]);
+    parentMap[pName].add(obj);
+  }
+
+  const mats = makeSharedMaterials(THREE, pbr);
+  const ssrMeshes = [];
+  const beltMeshes = [];
+
+  // Shared mechanical part geometries
+  const vWheelAssets = createVWheelSharedAssets(THREE, mats);
+  const f695Assets = createF695SharedAssets(THREE, mats);
+  const nemaAssets = createNema17SharedAssets(THREE, mats);
+  const boltAssets = createSocketBoltAssets(THREE, mats);
+
+  // --- 1. True Grooved V-Slot 2040 Frame Extrusions + 2020x345 Gantry Beam ---
+  const extrusions2040 = Array.isArray(hk.extrusions_2040) && hk.extrusions_2040.length > 0
+    ? hk.extrusions_2040
+    : Array.isArray(fe.members_2040) && fe.members_2040.length > 0
+      ? fe.members_2040
+      : DEFAULT_2040_MEMBERS;
+
+  const builtExtrusionCache = new Map();
+  function getExtrusionMesh(w, h, len) {
+    const key = `${Math.round(w)}x${Math.round(h)}x${Math.round(len * 10)}`;
+    if (!builtExtrusionCache.has(key)) {
+      const m = createVSlotExtrusion(THREE, w, h, len, mats);
+      builtExtrusionCache.set(key, m.geometry);
+    }
+    const mesh = new THREE.Mesh(builtExtrusionCache.get(key), [mats.aluRaw, mats.aluBlack]);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  for (const mem of extrusions2040) {
+    const prof = mem.profile_mm || [20, 40];
+    const size = mem.size_mm;
+    const axis = String(mem.axis || "z").toLowerCase();
+    const isDepth = axis === "y" || axis === "d";
+    const len = mem.length_mm || (axis === "x" ? size?.[0] : isDepth ? size?.[1] : size?.[2]) || 420;
+    const center = getPos(mem, [0, 0, 0]);
+
+    // Determine exact profile orientation so top side 2040 rails stand 40mm tall (Z=[480..520], X=20mm wide)
+    let pw = prof[0];
+    let ph = prof[1];
+    if (isDepth && size) {
+      // After rotateX(pi/2): Shape X -> CAD X, Shape Y -> CAD Z
+      pw = size[0];
+      ph = size[2];
+    } else if (axis === "x" && size) {
+      // After rotateY(pi/2): Shape X -> -CAD Z, Shape Y -> CAD Y
+      pw = size[2];
+      ph = size[1];
+    } else if (axis === "z" && size) {
+      pw = size[0];
+      ph = size[1];
+    }
+    const mesh = getExtrusionMesh(pw, ph, len);
+    mesh.name = mem.id || `extrusion_${axis}`;
+
+    if (axis === "x") {
+      mesh.rotation.y = Math.PI / 2;
+    } else if (isDepth) {
+      mesh.rotation.x = Math.PI / 2;
+    }
+    placeInParent(mesh, center, mem.parent || (mem.moves_with === "d" ? "gantry" : "frame"));
+    ssrMeshes.push(mesh);
+  }
+
+  // Gantry 2020 x 345 beam (manifest key is `gantry_2020`)
+  const gBeamSpec = hk.gantry_2020 || hk.gantry_beam_2020 || fe.gantry_beam_2020 || DEFAULT_GANTRY_BEAM;
+  const gLen = gBeamSpec.length_mm || 345.0;
+  const gCenter = getPos(gBeamSpec, [215.0, stepRef.gantry_d_mm, 510.0]);
+  const gBeam = getExtrusionMesh(20, 20, gLen);
+  gBeam.name = "gantry_x_beam_2020";
+  gBeam.rotation.y = Math.PI / 2;
+  placeInParent(gBeam, gCenter, "gantry");
+  ssrMeshes.push(gBeam);
+
+  // --- 2. 9x Rolling POM V-Slot Wheels (6 gantry @ X, 3 carriage @ Y_cad) ---
+  const wheelSpecs = Array.isArray(hk.v_slot_wheels) && hk.v_slot_wheels.length > 0
+    ? hk.v_slot_wheels
+    : DEFAULT_VWHEELS;
+  const gantryWheelSpins = [];
+  const carriageWheelSpins = [];
+
+  for (const ws of wheelSpecs) {
+    const w = createVWheel(THREE, vWheelAssets);
+    w.root.name = ws.id || "v_wheel";
+    const axis = getAxis(ws, ws.parent === "carriage" ? [0, 1, 0] : [1, 0, 0]);
+    orientZToVector(THREE, w.root, axis);
+    const parent = ws.parent || (Math.abs(axis[1]) > 0.5 ? "carriage" : "gantry");
+    placeInParent(w.root, getPos(ws), parent);
+    ssrMeshes.push(...w.ssrMeshes);
+
+    if (parent === "carriage" || ws.spin_source === "wheel_x_rad") {
+      carriageWheelSpins.push(w.spinGroup);
+    } else {
+      gantryWheelSpins.push(w.spinGroup);
+    }
+  }
+
+  // --- 3. 7x Spinning F695-2RS Flanged Idler Bearings ---
+  const f695Specs = Array.isArray(hk.f695_bearings) && hk.f695_bearings.length > 0
+    ? hk.f695_bearings
+    : DEFAULT_F695;
+  const idlerSpinners = [];
+
+  for (const bs of f695Specs) {
+    const b = createF695Bearing(THREE, f695Assets);
+    b.root.name = bs.id || "f695_bearing";
+    const axis = getAxis(bs, [1, 0, 0]);
+    orientZToVector(THREE, b.root, axis);
+    const parent = bs.parent || "frame";
+    placeInParent(b.root, getPos(bs), parent);
+    ssrMeshes.push(...b.ssrMeshes);
+
+    let source = bs.spin_source || "pulley_d_rad";
+    if (!bs.spin_source) {
+      if (parent === "carriage") source = "spool_rad";
+      else if (parent === "gantry") source = "pulley_x_rad";
+      else source = "pulley_d_rad";
+    }
+    idlerSpinners.push({ spinGroup: b.spinGroup, source });
+  }
+
+  // --- 4. 5x Detailed NEMA-17 42-34 Stepper Motors ---
+  const stepperSpecs = Array.isArray(hk.steppers_nema17) && hk.steppers_nema17.length > 0
+    ? hk.steppers_nema17
+    : DEFAULT_STEPPERS;
+  let clawMotorJstLocalAnchor = new THREE.Vector3(0, 24.0, -76.0);
+
+  for (const ss of stepperSpecs) {
+    const m = createNema17(THREE, nemaAssets);
+    m.root.name = ss.id || "nema17";
+    const shaftDir = getAxis(ss, [0, 0, -1]);
+    orientZToVector(THREE, m.root, shaftDir);
+    const parent = ss.parent || "frame";
+    placeInParent(m.root, getPos(ss), parent);
+    ssrMeshes.push(...m.ssrMeshes);
+
+    if (parent === "claw_body" || String(ss.id || "").includes("claw") || String(ss.id || "").includes("motor_e")) {
+      const worldJst = new THREE.Vector3(0, 23.0, -30.0).applyQuaternion(m.root.quaternion).add(m.root.position);
+      clawMotorJstLocalAnchor.copy(worldJst);
+    }
+  }
+
+  // --- 5. Claw Drivetrain: Plum Coupler + Helical T8x8 Leadscrew + Brass Nut ---
+  const couplerSpec = hk.plum_coupler || { pos_mm: [stepRef.claw_x_mm, stepRef.claw_d_mm, 396.0], parent: "claw_body" };
+  const screwSpec = hk.t8_leadscrew || { pos_mm: [stepRef.claw_x_mm, stepRef.claw_d_mm, 366.0], length_mm: 54.0, parent: "claw_body" };
+  const nutSpec = hk.t8_brass_nut || { pos_mm: [stepRef.claw_x_mm, stepRef.claw_d_mm, 362.0], parent: "nut_carrier" };
+
+  const screwSpinGroup = new THREE.Group();
+  screwSpinGroup.name = "t8_drivetrain_spin";
+  const screwPos = getPos(screwSpec, [stepRef.claw_x_mm, stepRef.claw_d_mm, 366.0]);
+  placeInParent(screwSpinGroup, screwPos, screwSpec.parent || "claw_body");
+
+  const leadscrewMesh = createT8Leadscrew(THREE, mats, screwSpec.length_mm || 54.0);
+  screwSpinGroup.add(leadscrewMesh);
+  ssrMeshes.push(leadscrewMesh);
+
+  const plumCoupler = createPlumCoupler(THREE, mats);
+  const cPos = getPos(couplerSpec, [stepRef.claw_x_mm, stepRef.claw_d_mm, 396.0]);
+  plumCoupler.position.set(cPos[0] - screwPos[0], cPos[1] - screwPos[1], cPos[2] - screwPos[2]);
+  screwSpinGroup.add(plumCoupler);
+  plumCoupler.traverse((c) => { if (c.isMesh) ssrMeshes.push(c); });
+
+  const brassNut = createT8BrassNut(THREE, mats);
+  placeInParent(brassNut, getPos(nutSpec, [stepRef.claw_x_mm, stepRef.claw_d_mm, 362.0]), nutSpec.parent || "nut_carrier");
+  brassNut.traverse((c) => { if (c.isMesh) ssrMeshes.push(c); });
+
+  // --- 6. Fasteners: 16x M5x45 frame screws + M5x16 detail screws ---
+  const m5x45List = Array.isArray(hk.m5x45_bolts) && hk.m5x45_bolts.length > 0
+    ? hk.m5x45_bolts
+    : [
+        // 4 corners x 2 height levels x 2 bolts (16 total)
+        [10, 0, 30], [10, 0, 50], [410, 0, 30], [410, 0, 50],
+        [10, 420, 30], [10, 420, 50], [410, 420, 30], [410, 420, 50],
+        [10, 0, 490], [10, 0, 510], [410, 0, 490], [410, 0, 510],
+        [10, 420, 490], [10, 420, 510], [410, 420, 490], [410, 420, 510],
+      ].map(([x, y, z], i) => ({ pos_mm: [x, y, z], axis: [0, y < 200 ? -1 : 1, 0], id: `m5x45_${i}` }));
+
+  for (const bs of m5x45List) {
+    // Notice: if `m5x45_bolts` gives a bolt midpoint `center_mm`, offset socket head flush near rail surface
+    const b = makeSocketBolt(THREE, boltAssets, "45", false);
+    orientZToVector(THREE, b, getAxis(bs, [0, -1, 0]));
+    const bp = getPos(bs);
+    const ba = getAxis(bs, [0, -1, 0]);
+    const headPos = bs.center_mm ? [bp[0] + ba[0] * 18.0, bp[1] + ba[1] * 18.0, bp[2] + ba[2] * 18.0] : bp;
+    placeInParent(b, headPos, bs.parent || "frame");
+  }
+
+  const m5x16List = Array.isArray(hk.m5x16_bolts) ? hk.m5x16_bolts : [];
+  for (const bs of m5x16List) {
+    const bolt = makeSocketBolt(THREE, boltAssets, "16", false);
+    orientZToVector(THREE, bolt, getAxis(bs, [0, 0, 1]));
+    placeInParent(bolt, getPos(bs), bs.parent || "frame");
+  }
+
+  // --- 7. Closed-Loop Scrolling GT2 6mm Toothed Belts ---
+  const beltDefs = hk.gt2_belts || {};
+  const depthBeltLMat = mats.makeBeltMaterial();
+  const depthBeltRMat = mats.makeBeltMaterial();
+  const gantryBeltXMat = mats.makeBeltMaterial();
+  const hoistBeltMat = mats.makeBeltMaterial();
+
+  const addLoopBelt = (name, p0, r0, p1, r1, matInfo, parent, rotFn) => {
+    const { geom } = createBeltLoopGeometry(THREE, p0, r0, p1, r1, 6.0, 1.38);
+    const mesh = new THREE.Mesh(geom, matInfo.mat);
+    mesh.name = name;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    rotFn(mesh);
+    parent.add(mesh);
+    beltMeshes.push(mesh);
+    return mesh;
+  };
+
+  // Left & Right Depth Loops wrap around rear pulley (D=410, Z=549.3) and front idler (D=14, Z=549.3)
+  const dlSpec = beltDefs.depth_left || { x_mm: 45.0, d_rear_mm: 410.0, d_front_mm: 14.0, z_center_mm: 549.3, radius_mm: 6.37 };
+  const drSpec = beltDefs.depth_right || { x_mm: 385.0, d_rear_mm: 410.0, d_front_mm: 14.0, z_center_mm: 549.3, radius_mm: 6.37 };
+  const dlZ = dlSpec.z_center_mm ?? dlSpec.z_mm ?? 549.3;
+  const drZ = drSpec.z_center_mm ?? drSpec.z_mm ?? 549.3;
+  const dlR = dlSpec.radius_mm ?? 6.37;
+  const drR = drSpec.radius_mm ?? 6.37;
+
+  addLoopBelt(
+    "gt2_belt_depth_left",
+    [dlSpec.d_front_mm ?? 14.0, dlZ],
+    dlSpec.r_front_mm ?? dlR,
+    [dlSpec.d_rear_mm ?? 410.0, dlZ],
+    dlSpec.r_rear_mm ?? dlR,
+    depthBeltLMat,
+    frameGroup,
+    (m) => {
+      // Map local (x->Y_cad, y->Z_cad, z->X_cad), det=+1
+      const basis = new THREE.Matrix4().makeBasis(
+        new THREE.Vector3(0, 1, 0),
+        new THREE.Vector3(0, 0, 1),
+        new THREE.Vector3(1, 0, 0),
+      );
+      m.quaternion.setFromRotationMatrix(basis);
+      m.position.set(dlSpec.x_mm ?? 45.0, 0, 0);
+    },
+  );
+  addLoopBelt(
+    "gt2_belt_depth_right",
+    [drSpec.d_front_mm ?? 14.0, drZ],
+    drSpec.r_front_mm ?? drR,
+    [drSpec.d_rear_mm ?? 410.0, drZ],
+    drSpec.r_rear_mm ?? drR,
+    depthBeltRMat,
+    frameGroup,
+    (m) => {
+      const basis = new THREE.Matrix4().makeBasis(
+        new THREE.Vector3(0, 1, 0),
+        new THREE.Vector3(0, 0, 1),
+        new THREE.Vector3(1, 0, 0),
+      );
+      m.quaternion.setFromRotationMatrix(basis);
+      m.position.set(drSpec.x_mm ?? 385.0, 0, 0);
+    },
+  );
+
+  // X-Gantry Belt Loop (Z=566.0, left pulley X=9, right idler X=421, D=244.0)
+  const gxSpec = beltDefs.gantry_x || { x_left_mm: 9.0, x_right_mm: 421.0, d_mm: 244.0, z_center_mm: 566.0, radius_mm: 6.37 };
+  const gxZ = gxSpec.z_center_mm ?? gxSpec.z_mm ?? 566.0;
+  const gxR = gxSpec.radius_mm ?? 6.37;
+  addLoopBelt(
+    "gt2_belt_gantry_x",
+    [gxSpec.x_left_mm ?? 9.0, gxZ],
+    gxSpec.r_left_mm ?? gxR,
+    [gxSpec.x_right_mm ?? 421.0, gxZ],
+    gxSpec.r_right_mm ?? gxR,
+    gantryBeltXMat,
+    gantryGroup,
+    (m) => {
+      // Map local (x->X_cad, y->Z_cad, z->-Y_cad) so basis det=+1
+      const basis = new THREE.Matrix4().makeBasis(
+        new THREE.Vector3(1, 0, 0),
+        new THREE.Vector3(0, 0, 1),
+        new THREE.Vector3(0, -1, 0),
+      );
+      m.quaternion.setFromRotationMatrix(basis);
+      m.position.set(0, (gxSpec.d_mm ?? 244.0) - groupOrigins.gantry[1], 0);
+    },
+  );
+
+  // Twin Dynamic Hoist GT2 Belts paying tangentially from hoist spool (+X edge, spaced in D) down to yoke top tabs
+  const hoistSpec = beltDefs.hoist_twin || {};
+  const spoolWorld = hoistSpec.spool_center_mm || hoistSpec.spool_pos_mm || stepRef.spool_pos_mm || [203.0, 182.8, 572.5];
+  const hoistBeltXWorld = hoistSpec.belt_x_mm ?? (spoolWorld[0] + 13.85);
+  const hoistBeltDList = Array.isArray(hoistSpec.belt_d_list_mm) && hoistSpec.belt_d_list_mm.length >= 2
+    ? hoistSpec.belt_d_list_mm
+    : [177.0, 193.0];
+
+  const hoistBeltGeo = new THREE.BoxGeometry(1.38, 6.0, 1.0);
+  const hoistBeltL = new THREE.Mesh(hoistBeltGeo, hoistBeltMat.mat);
+  const hoistBeltR = new THREE.Mesh(hoistBeltGeo, hoistBeltMat.mat);
+  hoistBeltL.name = "gt2_hoist_belt_left";
+  hoistBeltR.name = "gt2_hoist_belt_right";
+  hoistBeltL.castShadow = true;
+  hoistBeltR.castShadow = true;
+
+  // Parent dynamic hoist belts to frameGroup (so world coords from spool to swinging yoke are exact!)
+  frameGroup.add(hoistBeltL, hoistBeltR);
+  beltMeshes.push(hoistBeltL, hoistBeltR);
+
+  // --- 8. Dynamic Sagging Coiled Motor Cable (carriage clip -> claw NEMA-17 JST) ---
+  let cableMesh = null;
+  let lastCableKey = "";
+
+  const _vA = new THREE.Vector3();
+  const _vB = new THREE.Vector3();
+  const _vDir = new THREE.Vector3();
+  const _vMid = new THREE.Vector3();
+  const _zUp = new THREE.Vector3(0, 0, 1);
+
+  function updateBeltSpan(mesh, pStart, pEnd) {
+    _vDir.subVectors(pEnd, pStart);
+    const len = _vDir.length();
+    if (len < 0.5) {
+      mesh.visible = false;
+      return;
+    }
+    mesh.visible = true;
+    _vMid.addVectors(pStart, pEnd).multiplyScalar(0.5);
+    mesh.position.copy(_vMid);
+    mesh.scale.set(1, 1, len);
+    _vDir.divideScalar(len);
+    mesh.quaternion.setFromUnitVectors(_zUp, _vDir);
+  }
+
+  function rebuildCoiledCable(startWorld, endWorld) {
+    const pts = [];
+    const spanZ = Math.max(20, startWorld.z - endWorld.z);
+    const sagOut = 18 + Math.min(34, spanZ * 0.14);
+    const ctrl1 = new THREE.Vector3(startWorld.x + 28, startWorld.y + 18 + sagOut * 0.5, startWorld.z - spanZ * 0.25);
+    const ctrl2 = new THREE.Vector3(endWorld.x + 18, endWorld.y + 26 + sagOut * 0.8, endWorld.z + spanZ * 0.28);
+    const spine = new THREE.CubicBezierCurve3(startWorld, ctrl1, ctrl2, endWorld);
+
+    const coils = Math.max(8, Math.min(18, Math.round(spanZ / 16)));
+    const steps = coils * 10;
+    const tangent = new THREE.Vector3();
+    const normal = new THREE.Vector3();
+    const binormal = new THREE.Vector3();
+    const upRef = new THREE.Vector3(1, 0, 0);
+
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const base = spine.getPoint(t);
+      spine.getTangent(t, tangent).normalize();
+      normal.crossVectors(tangent, upRef);
+      if (normal.lengthSq() < 0.01) normal.set(0, 1, 0);
+      normal.normalize();
+      binormal.crossVectors(tangent, normal).normalize();
+
+      // Fade coil radius smoothly at both connector ends
+      const env = Math.sin(Math.PI * t);
+      const rCoil = (1.5 + 4.8 * env);
+      const angle = t * coils * Math.PI * 2;
+      base.addScaledVector(normal, Math.cos(angle) * rCoil);
+      base.addScaledVector(binormal, Math.sin(angle) * rCoil);
+      pts.push(base);
+    }
+
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const newGeo = new THREE.TubeGeometry(curve, Math.min(220, steps), 1.65, 6, false);
+    if (!cableMesh) {
+      cableMesh = new THREE.Mesh(newGeo, mats.cableSheath);
+      cableMesh.name = "claw_coiled_motor_cable";
+      cableMesh.castShadow = true;
+      frameGroup.add(cableMesh);
+    } else {
+      cableMesh.geometry.dispose();
+      cableMesh.geometry = newGeo;
+    }
+  }
+
+  // --- Dynamic Kinematics Updater ---
+  const _quatSwing = new THREE.Quaternion();
+  const _eulerSwing = new THREE.Euler(0, 0, 0, "XYZ");
+
+  function updateKinematics(state = {}, anchors = null) {
+    const x = Number(state.x ?? 0);
+    const d = Number(state.d ?? 0);
+    const y = Number(state.y ?? 0);
+    const wheelDRad = Number(state.wheel_d_rad ?? d / stepRef.wheel_radius_mm);
+    const wheelXRad = Number(state.wheel_x_rad ?? x / stepRef.wheel_radius_mm);
+    const pulleyDRad = Number(state.pulley_d_rad ?? d / stepRef.pulley_radius_mm);
+    const pulleyXRad = Number(state.pulley_x_rad ?? x / stepRef.pulley_radius_mm);
+    const spoolRad = Number(state.spool_rad ?? y / stepRef.spool_radius_mm);
+    const screwRad = Number(state.screw_rad ?? 0);
+    const swingX = Number(state.swing_x ?? 0);
+    const swingD = Number(state.swing_d ?? 0);
+
+    // 1. Roll 6 gantry V-wheels & 3 carriage V-wheels
+    for (const sp of gantryWheelSpins) sp.rotation.z = wheelDRad;
+    for (const sp of carriageWheelSpins) sp.rotation.z = wheelXRad;
+
+    // 2. Spin 7 F695-2RS idler bearings
+    for (const idl of idlerSpinners) {
+      if (idl.source === "spool_rad") idl.spinGroup.rotation.z = spoolRad;
+      else if (idl.source === "pulley_x_rad") idl.spinGroup.rotation.z = pulleyXRad;
+      else idl.spinGroup.rotation.z = pulleyDRad;
+    }
+
+    // 3. Spin T8x8 helical leadscrew + plum jaw coupler
+    screwSpinGroup.rotation.z = screwRad;
+
+    // 4. Scroll GT2 toothed belt UV offsets (16 teeth * 2mm pitch = 32mm per texture repeat)
+    const uvPerMm = 1.0 / 32.0;
+    for (const mp of depthBeltLMat.maps) mp.offset.x = d * uvPerMm;
+    for (const mp of depthBeltRMat.maps) mp.offset.x = d * uvPerMm;
+    for (const mp of gantryBeltXMat.maps) mp.offset.x = x * uvPerMm;
+    for (const mp of hoistBeltMat.maps) mp.offset.x = y * uvPerMm;
+
+    // 5. Compute dynamic spool tangent -> claw-yoke belt tabs (follows y AND pendulum sway!)
+    const clawWorldX = anchors?.clawX ?? (92.0 + x);
+    const clawWorldD = anchors?.clawD ?? (64.0 + d);
+    const dxTravel = clawWorldX - stepRef.claw_x_mm;
+    const ddTravel = clawWorldD - stepRef.claw_d_mm;
+    const spZ = spoolWorld[2];
+
+    const yokeTopZ = anchors?.yokeTopZ ?? ((hoistSpec.yoke_attach_z_mm ?? stepRef.yoke_top_z_mm) - y);
+    _eulerSwing.set(swingD * DEG2RAD, -swingX * DEG2RAD, 0, "XYZ");
+    _quatSwing.setFromEuler(_eulerSwing);
+
+    const beltOffX = hoistBeltXWorld - stepRef.claw_x_mm;
+    const dOffL = hoistBeltDList[0] - stepRef.claw_d_mm;
+    const dOffR = hoistBeltDList[1] - stepRef.claw_d_mm;
+
+    const tabOffsetL = new THREE.Vector3(0, dOffL, 0).applyQuaternion(_quatSwing);
+    const tabOffsetR = new THREE.Vector3(0, dOffR, 0).applyQuaternion(_quatSwing);
+
+    const spoolExitL = _vA.set(stepRef.claw_x_mm + dxTravel + beltOffX, stepRef.claw_d_mm + ddTravel + dOffL, spZ);
+    const yokeTabL = _vB.set(clawWorldX + tabOffsetL.x, clawWorldD + tabOffsetL.y, yokeTopZ + tabOffsetL.z);
+    if (anchors?.spoolExitL) spoolExitL.set(anchors.spoolExitL[0], anchors.spoolExitL[1], anchors.spoolExitL[2]);
+    if (anchors?.yokeTabL) yokeTabL.set(anchors.yokeTabL[0], anchors.yokeTabL[1], anchors.yokeTabL[2]);
+    updateBeltSpan(hoistBeltL, spoolExitL, yokeTabL);
+
+    const spoolExitR = _vA.set(stepRef.claw_x_mm + dxTravel + beltOffX, stepRef.claw_d_mm + ddTravel + dOffR, spZ);
+    const yokeTabR = _vB.set(clawWorldX + tabOffsetR.x, clawWorldD + tabOffsetR.y, yokeTopZ + tabOffsetR.z);
+    if (anchors?.spoolExitR) spoolExitR.set(anchors.spoolExitR[0], anchors.spoolExitR[1], anchors.spoolExitR[2]);
+    if (anchors?.yokeTabR) yokeTabR.set(anchors.yokeTabR[0], anchors.yokeTabR[1], anchors.yokeTabR[2]);
+    updateBeltSpan(hoistBeltR, spoolExitR, yokeTabR);
+    const hoistSpanLen = Math.max(16.0, Math.abs(spZ - yokeTopZ));
+    for (const mp of hoistBeltMat.maps) mp.repeat.x = hoistSpanLen / 32.0;
+
+    // 6. Dynamic coiled motor cable (rebuild only when delta exceeds threshold to save GPU/BVH churn)
+    const cableKey = `${Math.round(clawWorldX)},${Math.round(clawWorldD)},${Math.round(y * 2)},${Math.round(swingX * 3)},${Math.round(swingD * 3)}`;
+    if (cableKey !== lastCableKey) {
+      lastCableKey = cableKey;
+      const startW = new THREE.Vector3(clawWorldX + 26.0, clawWorldD + 30.0, 528.0);
+      const endOffset = clawMotorJstLocalAnchor.clone().applyQuaternion(_quatSwing);
+      const endW = new THREE.Vector3(clawWorldX + endOffset.x, clawWorldD + endOffset.y, yokeTopZ + endOffset.z);
+      if (anchors?.cableStart) startW.set(anchors.cableStart[0], anchors.cableStart[1], anchors.cableStart[2]);
+      if (anchors?.cableEnd) endW.set(anchors.cableEnd[0], anchors.cableEnd[1], anchors.cableEnd[2]);
+      rebuildCoiledCable(startW, endW);
+    }
+  }
+
+  // Build initial cable and hoist belt poses
+  updateKinematics({}, null);
+
+  return {
+    updateKinematics,
+    beltMeshes,
+    ssrMeshes,
+    dispose() {
+      const seenGeo = new Set();
+      const seenMat = new Set();
+      for (const m of [...beltMeshes, ...ssrMeshes, cableMesh].filter(Boolean)) {
+        if (m.geometry && !seenGeo.has(m.geometry)) {
+          seenGeo.add(m.geometry);
+          m.geometry.dispose();
+        }
+        const arr = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mt of arr) {
+          if (mt && !seenMat.has(mt)) {
+            seenMat.add(mt);
+            mt.dispose?.();
+          }
+        }
+      }
+      for (const mp of [
+        ...depthBeltLMat.maps,
+        ...depthBeltRMat.maps,
+        ...gantryBeltXMat.maps,
+        ...hoistBeltMat.maps,
+      ]) {
+        mp.dispose?.();
+      }
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 9. 6 Showcase Ray-Tracing Hero Prizes (NO InstancedMesh, physical materials)
+// ---------------------------------------------------------------------------
+function makePrizeBaseMaterial(THREE, colorHex, opts = {}) {
+  return new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(colorHex),
+    metalness: opts.metalness ?? 0.12,
+    roughness: opts.roughness ?? 0.24,
+    clearcoat: opts.clearcoat ?? 0.85,
+    clearcoatRoughness: opts.clearcoatRoughness ?? 0.10,
+    envMapIntensity: opts.envMapIntensity ?? 1.35,
+  });
+}
+
+function buildGachapon(THREE, r, accentColor) {
+  const g = new THREE.Group();
+  g.name = "prize_gachapon";
+
+  // Glossy colored bottom hemisphere
+  const botMat = makePrizeBaseMaterial(THREE, accentColor, { metalness: 0.10, roughness: 0.16, clearcoat: 1.0, clearcoatRoughness: 0.06 });
+  const botGeo = new THREE.SphereGeometry(r, 28, 16, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
+  botGeo.rotateX(Math.PI / 2); // align pole to CAD +Z
+  const bot = new THREE.Mesh(botGeo, botMat);
+  bot.castShadow = true;
+  bot.receiveShadow = true;
+  g.add(bot);
+
+  // Inner dark tray cap inside lower shell so dome looks hollow
+  const tray = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.90, r * 0.90, 1.5, 24).rotateX(Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x1e2228, roughness: 0.45, metalness: 0.25 }));
+  tray.position.z = -1.0;
+  g.add(tray);
+
+  // Metallic snap rim equator ring
+  const rim = new THREE.Mesh(
+    new THREE.TorusGeometry(r * 0.99, 1.15, 10, 28),
+    new THREE.MeshPhysicalMaterial({ color: 0xe0e6ec, metalness: 0.95, roughness: 0.14 }),
+  );
+  rim.castShadow = true;
+  g.add(rim);
+
+  // Metallic gold/emerald mini skull-star treasure core visible INSIDE the clear acrylic dome!
+  const goldMat = new THREE.MeshPhysicalMaterial({ color: 0xffc83d, metalness: 1.0, roughness: 0.10, envMapIntensity: 1.65 });
+  const core = new THREE.Mesh(new THREE.OctahedronGeometry(r * 0.34, 0), goldMat);
+  core.position.z = r * 0.30;
+  core.rotation.set(0.5, 0.7, 0.2);
+  g.add(core);
+  const coreGem = new THREE.Mesh(
+    new THREE.SphereGeometry(r * 0.15, 14, 10),
+    new THREE.MeshStandardMaterial({ color: 0x39ff6a, emissive: 0x39ff6a, emissiveIntensity: 3.2, roughness: 0.2 }),
+  );
+  coreGem.position.set(0, -r * 0.22, r * 0.30);
+  g.add(coreGem);
+
+  // Physical transmissive clear acrylic top dome (opacity: 1.0 required for real refraction!)
+  const domeMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    ior: 1.50,
+    transmission: 0.92,
+    thickness: 2.2,
+    roughness: 0.04,
+    metalness: 0.0,
+    opacity: 1.0,
+    transparent: true,
+    attenuationColor: new THREE.Color(0xdcf6ff),
+    attenuationDistance: 40.0,
+    envMapIntensity: 1.85,
+  });
+  const topGeo = new THREE.SphereGeometry(r, 30, 18, 0, Math.PI * 2, 0, Math.PI / 2);
+  topGeo.rotateX(Math.PI / 2);
+  const top = new THREE.Mesh(topGeo, domeMat);
+  top.castShadow = true;
+  g.add(top);
+
+  return g;
+}
+
+function buildChromeSkull(THREE, r, accentColor) {
+  const g = new THREE.Group();
+  g.name = "prize_chrome_skull";
+
+  // Alternate mirror chrome or 24k gold finish based on accent hue
+  const isGold = /f|e|d|a/i.test(String(accentColor || "")[1] || "");
+  const skullMat = new THREE.MeshPhysicalMaterial({
+    color: isGold ? 0xffcb56 : 0xe4eaf0,
+    metalness: 1.0,
+    roughness: isGold ? 0.09 : 0.05,
+    envMapIntensity: 1.9,
+  });
+
+  // Cranium
+  const cranium = new THREE.Mesh(new THREE.SphereGeometry(r * 0.78, 28, 22), skullMat);
+  cranium.scale.set(0.92, 1.04, 0.98);
+  cranium.position.set(0, 0.0, r * 0.14);
+  cranium.castShadow = true;
+  cranium.receiveShadow = true;
+  g.add(cranium);
+
+  // Cheekbones & maxilla jaw
+  const jaw = new THREE.Mesh(new THREE.BoxGeometry(r * 0.92, r * 0.85, r * 0.72), skullMat);
+  jaw.position.set(0, -r * 0.24, -r * 0.42);
+  jaw.castShadow = true;
+  g.add(jaw);
+
+  for (const sx of [-1, 1]) {
+    const cheek = new THREE.Mesh(new THREE.SphereGeometry(r * 0.34, 16, 12), skullMat);
+    cheek.position.set(sx * r * 0.44, -r * 0.24, -r * 0.18);
+    g.add(cheek);
+  }
+
+  // Tooth ridge bars
+  const toothGeo = new THREE.BoxGeometry(r * 0.16, r * 0.18, r * 0.28);
+  for (let i = -1.5; i <= 1.5; i += 1) {
+    const t = new THREE.Mesh(toothGeo, skullMat);
+    t.position.set(i * r * 0.20, -r * 0.62, -r * 0.68);
+    g.add(t);
+  }
+
+  // Glowing neon undead eye sockets (-Y is front face in CAD)
+  const eyeColor = isGold ? 0xff2a5a : 0x39ff6a;
+  const eyeMat = new THREE.MeshStandardMaterial({
+    color: eyeColor,
+    emissive: eyeColor,
+    emissiveIntensity: 3.8,
+    roughness: 0.15,
+  });
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0x0b0e11, roughness: 0.85 });
+  for (const sx of [-1, 1]) {
+    const socket = new THREE.Mesh(new THREE.SphereGeometry(r * 0.24, 16, 12), rimMat);
+    socket.position.set(sx * r * 0.31, -r * 0.62, r * 0.08);
+    socket.scale.set(1, 0.55, 1);
+    g.add(socket);
+
+    const orb = new THREE.Mesh(new THREE.SphereGeometry(r * 0.14, 14, 10), eyeMat);
+    orb.position.set(sx * r * 0.31, -r * 0.72, r * 0.08);
+    g.add(orb);
+  }
+
+  // Nasal hollow
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(r * 0.14, r * 0.28, 3).rotateX(Math.PI), rimMat);
+  nose.position.set(0, -r * 0.69, -r * 0.18);
+  g.add(nose);
+
+  return g;
+}
+
+function buildSilkSpool(THREE, r, accentColor) {
+  const g = new THREE.Group();
+  g.name = "prize_silk_spool";
+
+  const flangeMat = makePrizeBaseMaterial(THREE, "#1d2128", { metalness: 0.24, roughness: 0.32, clearcoat: 0.55 });
+  const filamentMat = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(accentColor || "#ff55aa"),
+    metalness: 0.62,
+    roughness: 0.16,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.07,
+    envMapIntensity: 1.65,
+  });
+
+  const flangeGeo = new THREE.CylinderGeometry(r * 0.96, r * 0.96, r * 0.16, 30).rotateX(Math.PI / 2);
+  const fTop = new THREE.Mesh(flangeGeo, flangeMat);
+  fTop.position.z = r * 0.54;
+  fTop.castShadow = true;
+  fTop.receiveShadow = true;
+  g.add(fTop);
+
+  const fBot = new THREE.Mesh(flangeGeo, flangeMat);
+  fBot.position.z = -r * 0.54;
+  fBot.castShadow = true;
+  fBot.receiveShadow = true;
+  g.add(fBot);
+
+  // Stacked silk filament winding rings for realistic ribbed macro texture
+  const rings = 7;
+  for (let i = 0; i < rings; i++) {
+    const z = -r * 0.40 + (i / (rings - 1)) * (r * 0.80);
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(r * 0.72, r * 0.105, 10, 28),
+      filamentMat,
+    );
+    ring.position.z = z;
+    ring.castShadow = true;
+    g.add(ring);
+  }
+
+  // Dark center bore core
+  const bore = new THREE.Mesh(
+    new THREE.CylinderGeometry(r * 0.30, r * 0.30, r * 1.28, 20).rotateX(Math.PI / 2),
+    new THREE.MeshStandardMaterial({ color: 0x0e1014, roughness: 0.85 }),
+  );
+  g.add(bore);
+
+  // Crimson TH3D label ring accent
+  const label = new THREE.Mesh(
+    new THREE.TorusGeometry(r * 0.56, 0.8, 8, 24),
+    new THREE.MeshStandardMaterial({ color: 0xe07224, emissive: 0x451a04, roughness: 0.4 }),
+  );
+  label.position.z = r * 0.63;
+  g.add(label);
+
+  return g;
+}
+
+function buildZombieDuck(THREE, r, accentColor) {
+  const g = new THREE.Group();
+  g.name = "prize_zombie_duck";
+
+  const vinylMat = makePrizeBaseMaterial(THREE, accentColor || "#62d93d", {
+    metalness: 0.06,
+    roughness: 0.18,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.07,
+  });
+  const beakMat = makePrizeBaseMaterial(THREE, "#ff7b1c", { metalness: 0.04, roughness: 0.25, clearcoat: 0.8 });
+  const stitchMat = new THREE.MeshPhysicalMaterial({ color: 0xc2cbd4, metalness: 0.94, roughness: 0.24 });
+  const eyeGlowMat = new THREE.MeshStandardMaterial({ color: 0xfff038, emissive: 0xffee22, emissiveIntensity: 3.4 });
+
+  // Body
+  const body = new THREE.Mesh(new THREE.SphereGeometry(r * 0.72, 24, 18), vinylMat);
+  body.scale.set(0.92, 1.18, 0.74);
+  body.position.set(0, r * 0.08, -r * 0.24);
+  body.castShadow = true;
+  body.receiveShadow = true;
+  g.add(body);
+
+  // Curled tail (+Y rear)
+  const tail = new THREE.Mesh(new THREE.ConeGeometry(r * 0.30, r * 0.48, 12).rotateX(-0.9), vinylMat);
+  tail.position.set(0, r * 0.74, -r * 0.02);
+  g.add(tail);
+
+  // Head
+  const head = new THREE.Mesh(new THREE.SphereGeometry(r * 0.50, 22, 16), vinylMat);
+  head.position.set(0, -r * 0.28, r * 0.42);
+  head.castShadow = true;
+  g.add(head);
+
+  // Wings
+  for (const sx of [-1, 1]) {
+    const wing = new THREE.Mesh(new THREE.SphereGeometry(r * 0.36, 14, 10), vinylMat);
+    wing.scale.set(0.45, 1.1, 0.65);
+    wing.position.set(sx * r * 0.64, r * 0.06, -r * 0.16);
+    g.add(wing);
+  }
+
+  // Beak (-Y front)
+  const beak = new THREE.Mesh(new THREE.BoxGeometry(r * 0.38, r * 0.34, r * 0.16), beakMat);
+  beak.position.set(0, -r * 0.78, r * 0.34);
+  g.add(beak);
+
+  // Asymmetric undead eyes: one glowing orb, one stitched X-button
+  const eyeL = new THREE.Mesh(new THREE.SphereGeometry(r * 0.11, 12, 10), eyeGlowMat);
+  eyeL.position.set(-r * 0.20, -r * 0.68, r * 0.54);
+  g.add(eyeL);
+
+  for (const ang of [Math.PI / 4, -Math.PI / 4]) {
+    const xBar = new THREE.Mesh(new THREE.BoxGeometry(r * 0.22, 1.2, 1.4), stitchMat);
+    xBar.position.set(r * 0.20, -r * 0.69, r * 0.54);
+    xBar.rotation.y = ang;
+    g.add(xBar);
+  }
+
+  // Metallic stitched scar across forehead
+  for (let i = 0; i < 3; i++) {
+    const staple = new THREE.Mesh(new THREE.BoxGeometry(r * 0.14, 1.0, 1.2), stitchMat);
+    staple.position.set(-r * 0.10 + i * r * 0.12, -r * 0.54, r * 0.78 - i * r * 0.04);
+    staple.rotation.z = 0.25;
+    g.add(staple);
+  }
+
+  return g;
+}
+
+function buildMysteryCube(THREE, r, accentColor) {
+  const g = new THREE.Group();
+  g.name = "prize_mystery_cube";
+
+  const sz = r * 1.42;
+  const darkMetal = new THREE.MeshPhysicalMaterial({
+    color: 0x181c22,
+    metalness: 0.88,
+    roughness: 0.24,
+    clearcoat: 0.45,
+    clearcoatRoughness: 0.20,
+    envMapIntensity: 1.4,
+  });
+
+  const runeColor = new THREE.Color(accentColor || "#39ff6a");
+  const runeMat = new THREE.MeshStandardMaterial({
+    color: runeColor,
+    emissive: runeColor,
+    emissiveIntensity: 3.1,
+    roughness: 0.2,
+  });
+
+  // Glowing inner core peeking through chamfered outer panels
+  const core = new THREE.Mesh(new THREE.BoxGeometry(sz * 0.90, sz * 0.90, sz * 0.90), runeMat);
+  g.add(core);
+
+  // Main obsidian metal housing
+  const outer = new THREE.Mesh(new THREE.BoxGeometry(sz, sz, sz), darkMetal);
+  outer.castShadow = true;
+  outer.receiveShadow = true;
+  g.add(outer);
+
+  // Glowing recessed rune trim strips along all 6 faces
+  const barGeo = new THREE.BoxGeometry(sz * 0.62, sz * 0.08, 1.6);
+  const faceConfigs = [
+    { p: [0, 0, sz * 0.505], r: [0, 0, 0] },
+    { p: [0, 0, -sz * 0.505], r: [Math.PI, 0, 0] },
+    { p: [0, sz * 0.505, 0], r: [-Math.PI / 2, 0, 0] },
+    { p: [0, -sz * 0.505, 0], r: [Math.PI / 2, 0, 0] },
+    { p: [sz * 0.505, 0, 0], r: [0, Math.PI / 2, 0] },
+    { p: [-sz * 0.505, 0, 0], r: [0, -Math.PI / 2, 0] },
+  ];
+  for (const fc of faceConfigs) {
+    const face = new THREE.Group();
+    face.position.set(fc.p[0], fc.p[1], fc.p[2]);
+    face.rotation.set(fc.r[0], fc.r[1], fc.r[2]);
+    g.add(face);
+
+    for (const dy of [-sz * 0.26, sz * 0.26]) {
+      const b = new THREE.Mesh(barGeo, runeMat);
+      b.position.y = dy;
+      face.add(b);
+    }
+    const diamond = new THREE.Mesh(new THREE.BoxGeometry(sz * 0.24, sz * 0.24, 1.7), runeMat);
+    diamond.rotation.z = Math.PI / 4;
+    face.add(diamond);
+  }
+
+  return g;
+}
+
+function buildTrophy(THREE, r, accentColor) {
+  const g = new THREE.Group();
+  g.name = "prize_trophy";
+
+  const brassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffc947,
+    metalness: 0.98,
+    roughness: 0.08,
+    envMapIntensity: 1.9,
+  });
+  const plinthMat = new THREE.MeshPhysicalMaterial({
+    color: 0x181a1f,
+    metalness: 0.25,
+    roughness: 0.16,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.06,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(accentColor || "#39ff6a"),
+    emissive: new THREE.Color(accentColor || "#39ff6a"),
+    emissiveIntensity: 2.8,
+    roughness: 0.25,
+  });
+
+  // Tiered dark marble/anodized plinth
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(r * 1.15, r * 1.15, r * 0.56), plinthMat);
+  plinth.position.z = -r * 0.72;
+  plinth.castShadow = true;
+  plinth.receiveShadow = true;
+  g.add(plinth);
+
+  const ringAccent = new THREE.Mesh(new THREE.BoxGeometry(r * 1.19, r * 1.19, r * 0.09), accentMat);
+  ringAccent.position.z = -r * 0.48;
+  g.add(ringAccent);
+
+  // Turned brass cup via LatheGeometry (Y -> CAD Z)
+  const pts = [
+    new THREE.Vector2(0.01, -r * 0.42),
+    new THREE.Vector2(r * 0.38, -r * 0.42),
+    new THREE.Vector2(r * 0.22, -r * 0.18),
+    new THREE.Vector2(r * 0.14, r * 0.02),
+    new THREE.Vector2(r * 0.36, r * 0.18),
+    new THREE.Vector2(r * 0.62, r * 0.64),
+    new THREE.Vector2(r * 0.68, r * 0.94),
+    new THREE.Vector2(r * 0.58, r * 0.94),
+    new THREE.Vector2(r * 0.52, r * 0.62),
+    new THREE.Vector2(0.01, r * 0.22),
+  ];
+  const cupGeo = new THREE.LatheGeometry(pts, 28);
+  cupGeo.rotateX(Math.PI / 2);
+  const cup = new THREE.Mesh(cupGeo, brassMat);
+  cup.castShadow = true;
+  cup.receiveShadow = true;
+  g.add(cup);
+
+  // Twin curved handles
+  for (const sx of [-1, 1]) {
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(sx * r * 0.58, 0, r * 0.80),
+      new THREE.Vector3(sx * r * 0.92, 0, r * 0.64),
+      new THREE.Vector3(sx * r * 0.86, 0, r * 0.34),
+      new THREE.Vector3(sx * r * 0.44, 0, r * 0.24),
+    ]);
+    const handle = new THREE.Mesh(new THREE.TubeGeometry(curve, 16, r * 0.065, 8, false), brassMat);
+    handle.castShadow = true;
+    g.add(handle);
+  }
+
+  return g;
+}
+
+export function createHeroPrizeMesh({ THREE, pbr = null, prize = {}, key = "" }) {
+  const r = Math.max(8.0, Number(prize.r ?? 18.0));
+  const color = prize.color || "#39ff6a";
+  const rawKind = String(prize.kind || "").toLowerCase();
+
+  let mesh;
+  if (rawKind === "gachapon" || rawKind === "capsule") {
+    mesh = buildGachapon(THREE, r, color);
+  } else if (rawKind === "chrome_skull" || rawKind === "skull") {
+    mesh = buildChromeSkull(THREE, r, color);
+  } else if (rawKind === "silk_spool" || rawKind === "spool") {
+    mesh = buildSilkSpool(THREE, r, color);
+  } else if (rawKind === "zombie_duck" || rawKind === "duck") {
+    mesh = buildZombieDuck(THREE, r, color);
+  } else if (rawKind === "mystery_cube" || rawKind === "cube") {
+    mesh = buildMysteryCube(THREE, r, color);
+  } else if (rawKind === "trophy") {
+    mesh = buildTrophy(THREE, r, color);
+  } else {
+    // Deterministic fallback cycling across the 6 hero designs
+    const kinds = [buildGachapon, buildChromeSkull, buildSilkSpool, buildZombieDuck, buildMysteryCube, buildTrophy];
+    const hash = Math.abs(String(key || prize.id || "0").split("").reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 0));
+    mesh = kinds[hash % kinds.length](THREE, r, color);
+  }
+
+  mesh.userData = { prizeKey: key, prizeKind: rawKind, isHeroPrize: true, hasPbr: Boolean(pbr) };
+  return mesh;
+}

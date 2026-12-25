@@ -54,10 +54,26 @@ CHUTE_Z_MAX = 124.0
 SHELF_Z_TOP = 72.0
 GRAVITY_MM_S2 = 9810.0
 HOIST_SPOOL_RADIUS_MM = 18.0
+GT2_PULLEY_PITCH_RADIUS_MM = 6.3661977
+VWHEEL_RADIUS_MM = 10.5
 LEADSCREW_LEAD_MM = 8.0
 SWING_CLAMP_DEG = 10.0
 PADDLE_MAX_DEG = 38.0
 CLAW_HOLD_DROP_MM = 98.0
+PRIZE_RESTITUTION = 0.26
+CHUTE_RAMP_D_MIN = 12.0
+CHUTE_RAMP_D_MAX = 125.0
+CHUTE_RAMP_Z_MIN = 24.0
+CHUTE_RAMP_Z_MAX = 96.0
+CHUTE_PADDLE_TRIGGER_D = 28.0
+HERO_PRIZE_KINDS = (
+    "gachapon",
+    "chrome_skull",
+    "silk_spool",
+    "zombie_duck",
+    "mystery_cube",
+    "trophy",
+)
 
 _SOFTWARE_DIR = Path(__file__).resolve().parent
 WEB3D_DIR = _SOFTWARE_DIR / "web3d"
@@ -230,8 +246,16 @@ class Prize:
     won: bool = False
     z: Optional[float] = None
     vz: float = 0.0
+    vx: float = 0.0
+    vd: float = 0.0
+    rx: float = 0.0
+    ry: float = 0.0
+    rz: float = 0.0
+    wrx: float = 0.0
+    wry: float = 0.0
+    wrz: float = 0.0
     falling: bool = False
-    kind: str = "duck"
+    kind: str = "gachapon"
 
     def __post_init__(self) -> None:
         if self.z is None:
@@ -320,6 +344,10 @@ class NecroClawMachine:
     _prev_vx: float = 0.0
     _prev_vd: float = 0.0
     spool_rad: float = 0.0
+    pulley_x_rad: float = 0.0
+    pulley_d_rad: float = 0.0
+    wheel_x_rad: float = 0.0
+    wheel_d_rad: float = 0.0
     screw_rad: float = 0.0
     paddle_deg: float = 0.0
     _paddle_vel: float = 0.0
@@ -345,12 +373,12 @@ class NecroClawMachine:
 
     def _surface_z_at_world(self, wx: float, wd: float) -> float:
         """Return support surface height Z (mm) in CAD world coords."""
-        # Chute ramp: X_world in [37, 147], D_world in [5, 125], height 64..124
+        # Sloped chute ramp: X_world in [37, 147], D_world in [5.2, 125], Z 96 at D=125 down to 24 at D=12
         if CHUTE_WORLD_X[0] <= wx <= CHUTE_WORLD_X[1] and CHUTE_WORLD_Y[0] <= wd <= CHUTE_WORLD_Y[1]:
-            span = CHUTE_WORLD_Y[1] - CHUTE_WORLD_Y[0]
-            frac = min(1.0, max(0.0, (wd - CHUTE_WORLD_Y[0]) / span))
-            return CHUTE_Z_MIN + frac * (CHUTE_Z_MAX - CHUTE_Z_MIN)
-        # Chute shelf: X_world in [147, 172], D_world in [5, 125], height 64..72
+            span = CHUTE_RAMP_D_MAX - CHUTE_RAMP_D_MIN
+            frac = min(1.0, max(0.0, (wd - CHUTE_RAMP_D_MIN) / span))
+            return CHUTE_RAMP_Z_MIN + frac * (CHUTE_RAMP_Z_MAX - CHUTE_RAMP_Z_MIN)
+        # Chute shelf: X_world in (147, 172], D_world in [5.2, 125], height 64..72
         if CHUTE_SHELF_X[0] < wx <= CHUTE_SHELF_X[1] and CHUTE_WORLD_Y[0] <= wd <= CHUTE_WORLD_Y[1]:
             return SHELF_Z_TOP
         return DECK_TOP_Z
@@ -372,8 +400,7 @@ class NecroClawMachine:
         self.render_lcd()
 
     def respawn_prizes(self) -> None:
-        palette = ["#ff5b6e", "#39ff6a", "#5ec2ff", "#ffcf4a", "#c97aff"]
-        kinds = ["duck", "cube", "capsule", "trophy", "spool"]
+        palette = ["#ff5b6e", "#39ff6a", "#5ec2ff", "#ffcf4a", "#c97aff", "#ff8a3d"]
         with self.lock:
             self.prizes = []
             pid = 1
@@ -381,24 +408,31 @@ class NecroClawMachine:
                 for d in (60.0, 115.0, 165.0, 215.0):
                     if x < CHUTE_KEEP_X and d < CHUTE_KEEP_D:
                         continue
-                    px = x + self.rng.uniform(-10, 10)
-                    pd = d + self.rng.uniform(-10, 10)
+                    px = x + self.rng.uniform(-8, 8)
+                    pd = d + self.rng.uniform(-8, 8)
                     radius = 16.0
                     pz = self._surface_z_at(px, pd) + radius
+                    kind = HERO_PRIZE_KINDS[(pid - 1) % len(HERO_PRIZE_KINDS)]
                     self.prizes.append(
                         Prize(
                             pid=pid,
                             x=px,
                             d=pd,
                             radius=radius,
-                            color=palette[pid % len(palette)],
+                            color=palette[(pid - 1) % len(palette)],
                             z=pz,
                             vz=0.0,
+                            vx=0.0,
+                            vd=0.0,
+                            rx=0.0,
+                            ry=0.0,
+                            rz=self.rng.uniform(-math.pi, math.pi),
                             falling=False,
-                            kind=kinds[pid % len(kinds)],
+                            kind=kind,
                         )
                     )
                     pid += 1
+            self._resolve_prize_collisions(0.016)
 
     def log_uart(self, line: str) -> None:
         self.uart_log.append(line)
@@ -510,6 +544,10 @@ class NecroClawMachine:
             self._prev_vx = 0.0
             self._prev_vd = 0.0
             self.spool_rad = 0.0
+            self.pulley_x_rad = 0.0
+            self.pulley_d_rad = 0.0
+            self.wheel_x_rad = 0.0
+            self.wheel_d_rad = 0.0
             self.screw_rad = 0.0
             self.homed = True
             self.log_uart("ESP32> HOME -> OK HOMED")
@@ -681,10 +719,10 @@ class NecroClawMachine:
                 if self._swing_vd < 0:
                     self._swing_vd = 0.0
 
-            # Smooth chute paddle spring (0 -> 38 -> 0 deg)
+            # Slightly underdamped chute paddle spring (0 -> 38 -> subtle rebound -> 0 deg)
             target = PADDLE_MAX_DEG if self.sim_time < self._paddle_target_until else 0.0
             k_p = 185.0 if target > 0.0 else 95.0
-            c_p = 14.0 if target > 0.0 else 11.5
+            c_p = 12.0 if target > 0.0 else 7.6
             acc_p = k_p * (target - self.paddle_deg) - c_p * self._paddle_vel
             self._paddle_vel += acc_p * sub_dt
             self.paddle_deg += self._paddle_vel * sub_dt
@@ -697,12 +735,21 @@ class NecroClawMachine:
                 if self._paddle_vel > 0:
                     self._paddle_vel = 0.0
 
-        # Derived mechanical rotations
+        # Derived mechanical drivetrain rotations
         self.spool_rad = self.y / HOIST_SPOOL_RADIUS_MM
+        self.pulley_x_rad = self.x / GT2_PULLEY_PITCH_RADIUS_MM
+        self.pulley_d_rad = self.d / GT2_PULLEY_PITCH_RADIUS_MM
+        self.wheel_x_rad = self.x / VWHEEL_RADIUS_MM
+        self.wheel_d_rad = self.d / VWHEEL_RADIUS_MM
         self.screw_rad = (self.e / LEADSCREW_LEAD_MM) * (2.0 * math.pi)
 
-        # 3D prize coordinates & free-fall under g = 9810 mm/s^2
+        # 3D prize coordinates, bounce (0.26 restitution), chute ramp roll & tumble under g = 9810 mm/s^2
         claw_prize_z = max(DECK_TOP_Z + 16.0, YOKE_HOME_TOP_Z - self.y - CLAW_HOLD_DROP_MM)
+        # Slope angle for chute ramp (Z 96 at D=125 down to 24 at D=12)
+        ramp_sin = (CHUTE_RAMP_Z_MAX - CHUTE_RAMP_Z_MIN) / math.hypot(
+            CHUTE_RAMP_Z_MAX - CHUTE_RAMP_Z_MIN, CHUTE_RAMP_D_MAX - CHUTE_RAMP_D_MIN
+        )
+        paddle_struck = False
         for pr in self.prizes:
             if pr.won:
                 continue
@@ -710,38 +757,132 @@ class NecroClawMachine:
                 pr.x = self.x
                 pr.d = self.d
                 pr.z = max(DECK_TOP_Z + pr.radius, claw_prize_z)
+                pr.vx = new_vx
+                pr.vd = new_vd
                 pr.vz = 0.0
+                pr.wrx = 0.0
+                pr.wry = 0.0
+                pr.wrz = 0.0
                 pr.falling = False
                 continue
 
-            floor_z = self._surface_z_at(pr.x, pr.d) + pr.radius
+            wx = CLAW_OFFSET_X + pr.x
+            wd = CLAW_OFFSET_D + pr.d
+            in_chute = (
+                CHUTE_WORLD_X[0] <= wx <= CHUTE_WORLD_X[1]
+                and CHUTE_WORLD_Y[0] <= wd <= CHUTE_WORLD_Y[1]
+            )
+            floor_z = self._surface_z_at_world(wx, wd) + pr.radius
             cur_z = floor_z if pr.z is None else pr.z
-            if pr.falling or cur_z > floor_z + 0.05 or abs(pr.vz) > 0.1:
+
+            if pr.falling or cur_z > floor_z + 0.05 or abs(pr.vz) > 0.1 or abs(pr.vx) > 0.5 or abs(pr.vd) > 0.5:
                 pr.vz -= GRAVITY_MM_S2 * safe_dt
                 cur_z += pr.vz * safe_dt
+                pr.x += pr.vx * safe_dt
+                pr.d += pr.vd * safe_dt
+                # Integrate tumbling angular velocities while moving/falling
+                pr.rx += pr.wrx * safe_dt
+                pr.ry += pr.wry * safe_dt
+                pr.rz += pr.wrz * safe_dt
+
+                wx = CLAW_OFFSET_X + pr.x
+                wd = CLAW_OFFSET_D + pr.d
+                in_chute = (
+                    CHUTE_WORLD_X[0] <= wx <= CHUTE_WORLD_X[1]
+                    and CHUTE_WORLD_Y[0] <= wd <= CHUTE_WORLD_Y[1]
+                )
+                floor_z = self._surface_z_at_world(wx, wd) + pr.radius
+
                 if cur_z <= floor_z:
                     cur_z = floor_z
-                    # Bounce gently or slide down chute ramp if over chute
-                    wx = CLAW_OFFSET_X + pr.x
-                    wd = CLAW_OFFSET_D + pr.d
-                    in_chute = (
-                        CHUTE_WORLD_X[0] <= wx <= CHUTE_WORLD_X[1]
-                        and CHUTE_WORLD_Y[0] <= wd <= CHUTE_WORLD_Y[1]
-                    )
-                    if in_chute and pr.falling:
-                        pr.vz = -pr.vz * 0.18 if abs(pr.vz) > 180.0 else 0.0
-                        pr.d = max(-35.0, pr.d - 160.0 * safe_dt)
-                        if pr.d <= -5.0:
-                            self._kick_paddle()
-                    elif abs(pr.vz) > 180.0:
-                        pr.vz = -pr.vz * 0.25
+                    if abs(pr.vz) > 100.0:
+                        pr.vz = -pr.vz * PRIZE_RESTITUTION
                     else:
                         pr.vz = 0.0
-                        pr.falling = False
+
+                    if in_chute and pr.falling:
+                        # Roll forward down the sloped chute ramp toward D_world < 28
+                        pr.vd -= GRAVITY_MM_S2 * ramp_sin * 0.62 * safe_dt
+                        pr.vd = max(-420.0, pr.vd * (1.0 - 1.2 * safe_dt))
+                        pr.vx *= max(0.0, 1.0 - 4.0 * safe_dt)
+                        roll_rad = (pr.vd * safe_dt) / max(1.0, pr.radius)
+                        pr.rx += roll_rad
+                        pr.wrx = pr.vd / max(1.0, pr.radius)
+                        pr.wry *= max(0.0, 1.0 - 4.0 * safe_dt)
+                        pr.wrz *= max(0.0, 1.0 - 4.0 * safe_dt)
+                        if wd < CHUTE_PADDLE_TRIGGER_D:
+                            paddle_struck = True
+                            pr.falling = False
+                            pr.won = True
+                            pr.vx = 0.0
+                            pr.vd = 0.0
+                            pr.vz = 0.0
+                            pr.wrx = 0.0
+                            pr.wry = 0.0
+                            pr.wrz = 0.0
+                    else:
+                        # Deck damping & rolling friction
+                        drag = max(0.0, 1.0 - 6.0 * safe_dt)
+                        pr.vx *= drag
+                        pr.vd *= drag
+                        pr.rx += (pr.vd * safe_dt) / max(1.0, pr.radius)
+                        pr.ry -= (pr.vx * safe_dt) / max(1.0, pr.radius)
+                        pr.wrx *= drag
+                        pr.wry *= drag
+                        pr.wrz *= drag
+                        if abs(pr.vz) <= 0.1 and abs(pr.vx) < 0.8 and abs(pr.vd) < 0.8:
+                            pr.vx = 0.0
+                            pr.vd = 0.0
+                            pr.vz = 0.0
+                            pr.falling = False
                 pr.z = cur_z
             else:
                 pr.z = floor_z
                 pr.vz = 0.0
+
+        # Keep active deck prizes separated (pairwise soft sphere-sphere collision)
+        self._resolve_prize_collisions(safe_dt)
+
+        if paddle_struck:
+            self.prize_falling_hit_at = -1.0
+            self.trigger_win_switch()
+
+    def _resolve_prize_collisions(self, dt: float) -> None:
+        active = [p for p in self.prizes if not p.won and not p.held and not p.falling]
+        n = len(active)
+        for i in range(n):
+            p1 = active[i]
+            z1 = p1.z if p1.z is not None else DECK_TOP_Z + p1.radius
+            for j in range(i + 1, n):
+                p2 = active[j]
+                z2 = p2.z if p2.z is not None else DECK_TOP_Z + p2.radius
+                min_dist = p1.radius + p2.radius + 1.0
+                if abs(z2 - z1) >= min_dist:
+                    continue
+                dx = p2.x - p1.x
+                dd = p2.d - p1.d
+                dist_sq = dx * dx + dd * dd
+                if dist_sq >= min_dist * min_dist:
+                    continue
+                if dist_sq < 1e-6:
+                    dx, dd, dist = 1.0, 0.0, 1.0
+                else:
+                    dist = math.sqrt(dist_sq)
+                nx, nd = dx / dist, dd / dist
+                overlap = (min_dist - dist) * 0.5
+                p1.x = min(max(p1.x - nx * overlap, 0.0), X_MAX_MM)
+                p1.d = min(max(p1.d - nd * overlap, 0.0), D_MAX_MM)
+                p2.x = min(max(p2.x + nx * overlap, 0.0), X_MAX_MM)
+                p2.d = min(max(p2.d + nd * overlap, 0.0), D_MAX_MM)
+                # Subtle roll rotation on separation
+                nudge = min(0.08, overlap / max(1.0, p1.radius))
+                p1.rx -= nd * nudge
+                p1.ry += nx * nudge
+                p2.rx += nd * nudge
+                p2.ry -= nx * nudge
+                if dt > 0:
+                    p1.z = self._surface_z_at(p1.x, p1.d) + p1.radius
+                    p2.z = self._surface_z_at(p2.x, p2.d) + p2.radius
 
     def step_sim(self, dt: float = 0.05) -> None:
         with self.lock:
@@ -807,9 +948,14 @@ class NecroClawMachine:
                     if pr.held:
                         pr.held = False
                         pr.falling = True
+                        pr.vx = self.rng.uniform(-18.0, 18.0)
+                        pr.vd = -25.0
                         pr.vz = 0.0
+                        pr.wrx = self.rng.uniform(-2.2, 2.2)
+                        pr.wry = self.rng.uniform(-2.2, 2.2)
+                        pr.wrz = self.rng.uniform(-1.5, 1.5)
                         pr.z = max(DECK_TOP_Z + pr.radius + 40.0, YOKE_HOME_TOP_Z - self.y - CLAW_HOLD_DROP_MM)
-                        # Prize drops & clicks paddle in 0.45 s — MID-RELEASE (before 1.3s jaw stroke finishes!)
+                        # Prize drops & clicks paddle in ~0.45 s — MID-RELEASE (before 1.3s jaw stroke finishes!)
                         self.prize_falling_hit_at = self.sim_time + 0.45
             elif self.drop_phase == "RELEASING" and abs(self.e - 0.0) < 0.01:
                 self.drop_phase = "IDLE"
@@ -1003,6 +1149,10 @@ class NecroClawMachine:
                 "swing_x": round(self.swing_x, 3),
                 "swing_d": round(self.swing_d, 3),
                 "spool_rad": round(self.spool_rad, 4),
+                "pulley_x_rad": round(self.pulley_x_rad, 4),
+                "pulley_d_rad": round(self.pulley_d_rad, 4),
+                "wheel_x_rad": round(self.wheel_x_rad, 4),
+                "wheel_d_rad": round(self.wheel_d_rad, 4),
                 "screw_rad": round(self.screw_rad, 4),
                 "paddle_deg": round(self.paddle_deg, 2),
                 "mode": self.game_mode,
@@ -1035,6 +1185,9 @@ class NecroClawMachine:
                         "x": round(p.x, 2),
                         "d": round(p.d, 2),
                         "z": round(p.z if p.z is not None else DECK_TOP_Z + p.radius, 2),
+                        "rx": round(p.rx, 3),
+                        "ry": round(p.ry, 3),
+                        "rz": round(p.rz, 3),
                         "r": p.radius,
                         "color": p.color,
                         "held": p.held,
@@ -1070,14 +1223,17 @@ class _SimHTTPServer(ThreadingHTTPServer):
 
 def _make_handler(machine: NecroClawMachine):
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, format, *args):  # quiet logs
             pass
 
         def _safe_write(self, data: bytes):
             try:
-                self.wfile.write(data)
+                if data:
+                    self.wfile.write(data)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
-                pass
+                self.close_connection = True
 
         def _cors(self):
             self.send_header("Access-Control-Allow-Origin", "*")
@@ -1092,6 +1248,9 @@ def _make_handler(machine: NecroClawMachine):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self._safe_write(data)
+
+        def send_error(self, code, message=None, explain=None):
+            self._json(code, {"ok": False, "error": message or str(code)})
 
         def _json(self, code: int, obj: dict, cache_control: str = "no-store"):
             data = json.dumps(obj).encode("utf-8")
@@ -1181,6 +1340,7 @@ def _make_handler(machine: NecroClawMachine):
         def do_OPTIONS(self):
             self.send_response(204)
             self._cors()
+            self.send_header("Content-Length", "0")
             self.end_headers()
 
         def do_GET(self):

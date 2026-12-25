@@ -326,6 +326,113 @@ def test_sim3d_endpoints_and_physics() -> None:
     print("[PASS] Full 3D simulator manifest, STL streaming, sim_state/sim_input & traversal guards verified")
 
 
+def test_step_registration_and_kinematics() -> None:
+    from scipy.spatial.transform import Rotation
+
+    m = nm.NecroClawMachine(api_key="test-secret-key", require_auth=True)
+    m.x = m.tx = 120.0
+    m.d = m.td = 90.0
+    m.y = m.ty = 54.0
+    m.e = m.te = 4.0
+    m.step_sim(0.05)
+
+    srv = nm.start_api_server(m, port=0)
+    port = srv.server_address[1]
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        # 1. Verify HTTP/1.1 keep-alive & exact Content-Length across multiple requests on ONE socket
+        def get_keepalive(path: str, expected_codes: tuple[int, ...] = (200,)) -> bytes:
+            conn.request("GET", path, headers={"Connection": "keep-alive"})
+            resp = conn.getresponse()
+            raw = resp.read()
+            assert resp.version == 11, f"Expected HTTP/1.1 (11), got {resp.version} on {path}"
+            cl = resp.getheader("Content-Length")
+            assert cl is not None and int(cl) == len(raw), f"Bad Content-Length {cl!r} vs {len(raw)} on {path}"
+            assert resp.status in expected_codes, f"Expected {expected_codes} on {path}, got {resp.status}"
+            return raw
+
+        manifest = json.loads(get_keepalive("/api/v1/sim_manifest").decode("utf-8"))
+        st = json.loads(get_keepalive("/api/v1/sim_state").decode("utf-8"))
+        get_keepalive("/api/v1/stl/does-not-exist.stl", expected_codes=(404,))
+        for js_name in ("scene3d.js", "hud_audio.js", "materials_env.js", "hardware_twin.js", "rtx_pipeline.js"):
+            js_bytes = get_keepalive(f"/web3d/{js_name}")
+            assert len(js_bytes) > 500, f"{js_name} unexpectedly small"
+
+        conn.request("OPTIONS", "/api/v1/sim_state", headers={"Connection": "keep-alive"})
+        opt_resp = conn.getresponse()
+        opt_body = opt_resp.read()
+        assert opt_resp.version == 11 and opt_resp.status == 204
+        assert opt_resp.getheader("Content-Length") == "0" and len(opt_body) == 0
+
+        # 2. All 34 STL parts expose STEP-verified `instances` + intrinsic uppercase 'XYZ' Euler
+        parts = manifest["parts"]
+        assert len(parts) == 34
+        total_instances = 0
+        for name, meta in parts.items():
+            assert meta.get("euler_order") == "XYZ", f"{name} missing euler_order='XYZ'"
+            insts = meta.get("instances")
+            assert isinstance(insts, list) and len(insts) >= 1, f"{name} missing instances"
+            for inst in insts:
+                assert len(inst["pos_mm"]) == 3 and len(inst["rot_deg"]) == 3 and "parent" in inst
+                total_instances += 1
+        assert total_instances >= 50, f"Expected >=50 STEP instances across 34 STLs, got {total_instances}"
+
+        # 3. Verify rotated Z-extents for upright carriage.stl (128.5±0.5) & trolleys (133.5±0.5)
+        def rotated_z_extent(part_name: str) -> float:
+            mesh = trimesh.load(STL_DIR / part_name, force="mesh")
+            rot_deg = parts[part_name]["instances"][0]["rot_deg"]
+            rmat = Rotation.from_euler("XYZ", rot_deg, degrees=True).as_matrix()
+            verts = (mesh.vertices - mesh.bounding_box.centroid) @ rmat.T
+            return float(verts[:, 2].max() - verts[:, 2].min())
+
+        carr_z = rotated_z_extent("carriage.stl")
+        assert abs(carr_z - 128.5) <= 0.5, f"carriage.stl upright Z-extent={carr_z:.2f}, expected 128.5±0.5"
+        for tname in ("trolley-left.stl", "trolley-right.stl"):
+            tz = rotated_z_extent(tname)
+            assert abs(tz - 133.5) <= 0.5, f"{tname} upright Z-extent={tz:.2f}, expected 133.5±0.5"
+
+        # 4. Top 2040 side rails stand 40 mm tall at Z=[480, 520] and 20 mm wide in X
+        hw = manifest["hardware_kinematics"]
+        rails = {r["id"]: r for r in hw["extrusions_2040"]}
+        for rid in ("top_side_l", "top_side_r"):
+            r = rails[rid]
+            assert r["size_mm"] == [20.0, 420.0, 40.0], f"{rid} size_mm={r['size_mm']}"
+            assert r["min_mm"][2] == 480.0 and r["max_mm"][2] == 520.0, f"{rid} Z bounds={r['min_mm'][2]}..{r['max_mm'][2]}"
+
+        # 5. Rotating shaft axes: hoist-spool [0, ±1, 0] and 3x gt2-20t-pulley axes
+        spool_ax = parts["hoist-spool.stl"]["instances"][0]["spin_axis_cad"]
+        assert abs(spool_ax[0]) < 1e-6 and abs(abs(spool_ax[1]) - 1.0) < 1e-6 and abs(spool_ax[2]) < 1e-6, (
+            f"hoist-spool spin_axis_cad={spool_ax} must be [0, ±1, 0]"
+        )
+        pulley_insts = parts["gt2-20t-pulley.stl"]["instances"]
+        assert len(pulley_insts) == 3, f"Expected 3 gt2-20t-pulley instances, got {len(pulley_insts)}"
+        p_axes = [tuple(round(v, 3) for v in inst["spin_axis_cad"]) for inst in pulley_insts]
+        assert (0.0, 1.0, 0.0) in p_axes and (1.0, 0.0, 0.0) in p_axes and (-1.0, 0.0, 0.0) in p_axes, (
+            f"Unexpected gt2-20t-pulley axes: {p_axes}"
+        )
+
+        # 6. Drivetrain radians & showcase hero prizes (kind + rx, ry, rz) in sim_state
+        for k in ("spool_rad", "pulley_x_rad", "pulley_d_rad", "wheel_x_rad", "wheel_d_rad", "screw_rad"):
+            assert k in st and isinstance(st[k], (int, float)), f"sim_state missing {k}"
+        assert abs(st["spool_rad"] - (m.y / 18.0)) < 1e-3
+        assert abs(st["pulley_x_rad"] - (m.x / 6.3661977)) < 1e-2
+        assert abs(st["pulley_d_rad"] - (m.d / 6.3661977)) < 1e-2
+        assert abs(st["wheel_x_rad"] - (m.x / 10.5)) < 1e-2
+        assert abs(st["wheel_d_rad"] - (m.d / 10.5)) < 1e-2
+        assert abs(st["screw_rad"] - ((m.e / 8.0) * 2.0 * math.pi)) < 1e-2
+
+        expected_kinds = {"gachapon", "chrome_skull", "silk_spool", "zombie_duck", "mystery_cube", "trophy"}
+        found_kinds = {p["kind"] for p in st["prizes"]}
+        assert expected_kinds <= found_kinds, f"Missing hero prize kinds: {expected_kinds - found_kinds}"
+        for p in st["prizes"]:
+            assert "rx" in p and "ry" in p and "rz" in p, f"Prize missing 3D orientation rx/ry/rz: {p}"
+    finally:
+        conn.close()
+        srv.shutdown()
+        srv.server_close()
+    print("[PASS] STEP-locked CAD registration, shaft axes, drivetrain radians, hero prizes & HTTP/1.1 verified")
+
+
 def main() -> int:
     test_stls()
     test_keepout_geometry()
@@ -334,6 +441,7 @@ def main() -> int:
     test_lcd_and_rotary_menu()
     test_http_api_and_auth()
     test_sim3d_endpoints_and_physics()
+    test_step_registration_and_kinematics()
     print("\nALL NECROCLAW VERIFICATION CHECKS PASSED!")
     return 0
 

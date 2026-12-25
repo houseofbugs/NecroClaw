@@ -158,7 +158,9 @@ def run_self_test(api_key: str = "") -> int:
         assert code == 200 and "application/json" in ctype
         state = json.loads(raw.decode("utf-8"))
         required_keys = (
-            "x", "d", "y", "e", "swing_x", "swing_d", "spool_rad", "screw_rad",
+            "x", "d", "y", "e", "swing_x", "swing_d",
+            "spool_rad", "pulley_x_rad", "pulley_d_rad",
+            "wheel_x_rad", "wheel_d_rad", "screw_rad",
             "paddle_deg", "mode", "hud_mode", "phase", "player", "last_winner",
             "time_left", "turn_seconds", "queue", "wins", "plays", "homed",
             "can_drop", "win_armed", "stop_x", "stop_y", "stop_z", "grip_ma",
@@ -170,7 +172,29 @@ def run_self_test(api_key: str = "") -> int:
         lcd_bytes = base64.b64decode(state["lcd_b64"])
         assert len(lcd_bytes) == 1024, f"Expected 1024 LCD bytes, got {len(lcd_bytes)}"
         assert isinstance(state["prizes"], list) and len(state["prizes"]) > 0
-        assert "z" in state["prizes"][0]
+        expected_kinds = {"gachapon", "chrome_skull", "silk_spool", "zombie_duck", "mystery_cube", "trophy"}
+        got_kinds = {p["kind"] for p in state["prizes"]}
+        assert got_kinds == expected_kinds, f"Unexpected prize kinds: {got_kinds}"
+        for k in ("z", "rx", "ry", "rz"):
+            assert k in state["prizes"][0], f"prize missing {k}"
+
+        # Verify HTTP/1.1 + exact Content-Length keep-alive response
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", "/api/v1/sim_state")
+            resp = conn.getresponse()
+            body = resp.read()
+            assert resp.version == 11, f"Expected HTTP/1.1, got version={resp.version}"
+            cl = resp.getheader("Content-Length")
+            assert cl is not None and int(cl) == len(body), f"Bad Content-Length: {cl} vs {len(body)}"
+            # Reuse same socket for second keep-alive request
+            conn.request("GET", "/api/v1/status")
+            resp2 = conn.getresponse()
+            body2 = resp2.read()
+            assert resp2.status == 200 and int(resp2.getheader("Content-Length")) == len(body2)
+        finally:
+            conn.close()
 
         # 6. /api/v1/sim_input actions
         seq_before = state["sfx_seq"]
