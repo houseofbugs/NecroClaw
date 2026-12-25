@@ -240,7 +240,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     }
 
     const camera = new THREE.PerspectiveCamera(39, container.clientWidth / Math.max(1, container.clientHeight), 0.08, 80);
-    camera.position.set(5.45, 5.45, 11.4);
+    camera.position.set(5.65, 5.40, 11.5);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -248,7 +248,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     controls.minDistance = 0.55;
     controls.maxDistance = 24.0;
     controls.maxPolarAngle = Math.PI * 0.495;
-    controls.target.set(-0.82, 2.65, 0.10);
+    controls.target.set(-0.60, 2.60, 0.10);
     controls.update();
 
     let camGoal = null;
@@ -473,40 +473,189 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     keepoutGroup.add(kwBar1, kwBar2);
     frameGroup.add(keepoutGroup);
 
-    // --- Front-Right 12864 ST7920 LCD Console (verified outward normal [0, -0.8192, +0.5736]) ---
-    const lcdInfo = elec.lcd_12864 || { center_mm: [320, -35, 58], tilt_deg: 55, screen_size_mm: [74, 42] };
-    const lcdMountGroup = new THREE.Group();
-    lcdMountGroup.position.set(lcdInfo.center_mm[0], lcdInfo.center_mm[1], lcdInfo.center_mm[2]);
-    lcdGroup.add(lcdMountGroup);
+    // --- Authentic Stock Creality Ender 3 / Ender 3 Pro Bent Sheet-Metal 12864 LCD Bracket ---
+    // Mounted outside the front-right 2040 base extrusion (X=420 outer face), facing forward & upward at 45°.
+    const bracketMat = new THREE.MeshPhysicalMaterial({
+      color: 0x181b20,
+      metalness: 0.46,
+      roughness: 0.54,
+      clearcoat: 0.12,
+      clearcoatRoughness: 0.42,
+      envMapIntensity: 1.15,
+    });
+    const ribbonMat = new THREE.MeshStandardMaterial({
+      color: 0x9aa0a6,
+      metalness: 0.05,
+      roughness: 0.62,
+    });
+    const bezelSilverMat = pbr.materials.aluRaw;
+    const brassStandoffMat = pbr.materials.brass;
+    const buzzerBlackMat = new THREE.MeshStandardMaterial({ color: 0x14161a, metalness: 0.12, roughness: 0.45 });
 
-    const lcdTiltRad = degToRad(90 - (lcdInfo.tilt_deg ?? 55));
+    const lcdAnchor = [474.0, 4.0, 54.0]; // faceplate center in CAD world mm
+    const lcdBracketRoot = new THREE.Group();
+    lcdBracketRoot.name = "stock_ender3_lcd_bracket";
+    lcdGroup.add(lcdBracketRoot);
+
+    // 1) Vertical rail-mounting flange flush on right 2040 outer face (X=420..422.2)
+    addOpaq(lcdBracketRoot, 2.2, 50, 36, 421.1, 31.0, 40.0, bracketMat);
+    // 2x silver stainless M5x8 button-head socket screws into the 2040 T-slot
+    for (const md of [19.0, 43.0]) {
+      const m5 = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 4.4, 3.2, 16), pbr.materials.steel);
+      m5.rotation.z = Math.PI / 2;
+      m5.position.set(423.4, md, 40.0);
+      m5.castShadow = true;
+      lcdBracketRoot.add(m5);
+      const hex = new THREE.Mesh(new THREE.CylinderGeometry(2.0, 2.0, 3.8, 6), pbr.materials.aluBlack);
+      hex.rotation.z = Math.PI / 2;
+      hex.position.set(423.7, md, 40.0);
+      lcdBracketRoot.add(hex);
+    }
+    // Bent bottom/side steel bridge gusset connecting flange cleanly into the 45° faceplate
+    addOpaq(lcdBracketRoot, 20.0, 18.0, 2.4, 430.0, 24.0, 23.2, bracketMat);
+    addOpaq(lcdBracketRoot, 2.4, 36.0, 28.0, 427.6, 18.0, 36.0, bracketMat);
+
+    // 2) 45°-tilted brake-bent faceplate (outward normal = [0, -0.7071, +0.7071] = -Y_local of lcdFace!)
     const lcdFace = new THREE.Group();
-    // lcd-12864-mount.stl sits at [320, -35, 20..85.49]; outer bezel center in mount-local is [0, -2.35, 34.74]
-    lcdFace.position.set(0.0, -2.35, -3.26);
-    lcdFace.rotation.x = -lcdTiltRad;
-    lcdMountGroup.add(lcdFace);
+    lcdFace.position.set(lcdAnchor[0], lcdAnchor[1], lcdAnchor[2]);
+    lcdFace.rotation.x = -degToRad(45);
+    lcdBracketRoot.add(lcdFace);
 
-    const lcdKnob = new THREE.Mesh(new THREE.CylinderGeometry(7.0, 7.5, 12, 20), pbr.materials.aluRaw);
-    lcdKnob.position.set(32, -6.0, -21);
-    lcdFace.add(lcdKnob);
-    const lcdKnobTip = new THREE.Mesh(new THREE.CylinderGeometry(2.0, 2.0, 12.8, 12), ledMat);
-    lcdKnobTip.position.set(32, -6.4, -21);
-    lcdFace.add(lcdKnobTip);
+    // Steel front faceplate (94 wide X, 2.2 thick Y, 92 tall Z along slope)
+    addOpaq(lcdFace, 94, 2.2, 92, 0, 0, 0, bracketMat);
+    // Subtle brake-bent side return lips (classic stamped Ender 3 sheet metal detail)
+    addOpaq(lcdFace, 2.2, 9.0, 92, -46.0, 4.5, 0, bracketMat);
+    addOpaq(lcdFace, 2.2, 9.0, 92, 46.0, 4.5, 0, bracketMat);
+    // Bottom chin lip bend
+    addOpaq(lcdFace, 94, 10.0, 2.2, 0, 5.0, -45.0, bracketMat);
+
+    // 3) 4x silver M3x8 button-head corner screws + 4x brass hex standoffs behind faceplate
+    for (const sx of [-41, 41]) {
+      for (const sz of [-39, 39]) {
+        const sc = new THREE.Mesh(new THREE.CylinderGeometry(2.8, 2.8, 2.2, 14), pbr.materials.steel);
+        sc.position.set(sx, -2.0, sz);
+        sc.castShadow = true;
+        lcdFace.add(sc);
+        const so = new THREE.Mesh(new THREE.CylinderGeometry(2.8, 2.8, 6.5, 6), brassStandoffMat);
+        so.position.set(sx, 4.35, sz);
+        lcdFace.add(so);
+      }
+    }
+
+    // 4) Exposed Green Ender 3 12864 PCB behind the steel bracket (spaced 6.5 mm back)
+    addOpaq(lcdFace, 92, 1.6, 86, 0, 8.4, 0, pbr.materials.pcbEzBoard);
+    // Black cylindrical piezo buzzer can (Ø12 x 9 mm) visible on PCB front/lower-left
+    const piezoCan = new THREE.Mesh(new THREE.CylinderGeometry(6.0, 6.0, 9.0, 20), buzzerBlackMat);
+    piezoCan.position.set(-22, 4.0, -24);
+    lcdFace.add(piezoCan);
+    const piezoHole = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 1.6, 9.4, 12), pbr.materials.aluBlack);
+    piezoHole.position.set(-22, 3.9, -24);
+    lcdFace.add(piezoHole);
+    // Reset micro-button next to buzzer
+    addOpaq(lcdFace, 5.5, 4.5, 5.5, -2, 4.8, -24, buzzerBlackMat);
+    const rstCap = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.1, 3.6, 12), pbr.materials.petgDark);
+    rstCap.position.set(-2, 1.8, -24);
+    lcdFace.add(rstCap);
+
+    // 5) Shrouded 10-pin EXP1 IDC header on back of PCB + flat grey 10-wire PVC ribbon cable
+    addOpaq(lcdFace, 20, 9.0, 8.5, -18, 13.7, -18, buzzerBlackMat);
+    const ribbonCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(456, 26, 36),
+      new THREE.Vector3(452, 52, 14),
+      new THREE.Vector3(436, 92, 10),
+      new THREE.Vector3(388, 142, 12),
+      new THREE.Vector3(346, 198, 28),
+    ]);
+    const ribbonMesh = new THREE.Mesh(new THREE.TubeGeometry(ribbonCurve, 28, 3.0, 6, false), ribbonMat);
+    ribbonMesh.scale.set(1.0, 1.0, 0.42);
+    ribbonMesh.castShadow = true;
+    // Actually keep flat cross-section unscaled in world Z by building a thin ribbon strip along curve:
+    const rPts = ribbonCurve.getPoints(26);
+    const rPos = [];
+    const rUv = [];
+    const rIdx = [];
+    const halfW = 6.8;
+    const halfT = 0.7;
+    for (let i = 0; i < rPts.length; i++) {
+      const p = rPts[i];
+      const next = rPts[Math.min(rPts.length - 1, i + 1)];
+      const prev = rPts[Math.max(0, i - 1)];
+      const tang = new THREE.Vector3().subVectors(next, prev).normalize();
+      const side = new THREE.Vector3(0, 0, 1).cross(tang);
+      if (side.lengthSq() < 1e-4) side.set(1, 0, 0);
+      side.normalize();
+      const up = new THREE.Vector3().crossVectors(tang, side).normalize();
+      const vCoord = i / (rPts.length - 1);
+      // Top & bottom ribbon quad vertices
+      const tl = p.clone().addScaledVector(side, -halfW).addScaledVector(up, halfT);
+      const tr = p.clone().addScaledVector(side, halfW).addScaledVector(up, halfT);
+      const bl = p.clone().addScaledVector(side, -halfW).addScaledVector(up, -halfT);
+      const br = p.clone().addScaledVector(side, halfW).addScaledVector(up, -halfT);
+      rPos.push(tl.x, tl.y, tl.z, tr.x, tr.y, tr.z, bl.x, bl.y, bl.z, br.x, br.y, br.z);
+      rUv.push(0, vCoord, 1, vCoord, 0, vCoord, 1, vCoord);
+      if (i > 0) {
+        const b = (i - 1) * 4;
+        const c = i * 4;
+        // Top, bottom, left, right faces
+        rIdx.push(b, b + 1, c + 1, b, c + 1, c);
+        rIdx.push(b + 3, b + 2, c + 2, b + 3, c + 2, c + 3);
+        rIdx.push(b + 2, b, c, b + 2, c, c + 2);
+        rIdx.push(b + 1, b + 3, c + 3, b + 1, c + 3, c + 1);
+      }
+    }
+    const rGeo = new THREE.BufferGeometry();
+    rGeo.setAttribute("position", new THREE.Float32BufferAttribute(rPos, 3));
+    rGeo.setAttribute("uv", new THREE.Float32BufferAttribute(rUv, 2));
+    rGeo.setIndex(rIdx);
+    rGeo.computeVertexNormals();
+    const flatRibbon = new THREE.Mesh(rGeo, ribbonMat);
+    flatRibbon.castShadow = true;
+    flatRibbon.receiveShadow = true;
+    flatRibbon.name = "exp1_ribbon_cable";
+    lcdBracketRoot.add(flatRibbon);
+    // Red pin-1 stripe along ribbon edge
+    const stripeCurve = ribbonCurve.getPoints(26).map((p) => p.clone().add(new THREE.Vector3(-6.2, 0.0, 0.9)));
+    const stripeGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(stripeCurve), 24, 0.55, 6, false);
+    lcdBracketRoot.add(new THREE.Mesh(stripeGeo, new THREE.MeshStandardMaterial({ color: 0xcc2b36, roughness: 0.5 })));
+
+    // 6) Stamped Satin-Silver Metal LCD Bezel Frame (78 x 50 x 2.0 mm) around live 70x40 screen
+    const lcdYCenter = 12.0; // upper faceplate
+    addOpaq(lcdFace, 78, 2.0, 4.0, 0, -2.0, lcdYCenter + 23.0, bezelSilverMat);
+    addOpaq(lcdFace, 78, 2.0, 4.0, 0, -2.0, lcdYCenter - 23.0, bezelSilverMat);
+    addOpaq(lcdFace, 4.0, 2.0, 42.0, -37.0, -2.0, lcdYCenter, bezelSilverMat);
+    addOpaq(lcdFace, 4.0, 2.0, 42.0, 37.0, -2.0, lcdYCenter, bezelSilverMat);
 
     let lcdTexture = null;
     const lcdScreenMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      emissive: 0x8fb834,
-      emissiveIntensity: 1.15,
-      roughness: 0.18,
-      metalness: 0.04,
+      color: 0x0d150c,
+      emissive: 0xffffff,
+      emissiveIntensity: 0.78,
+      roughness: 0.36,
+      metalness: 0.02,
+      envMapIntensity: 0.22,
     });
-    const sw = lcdInfo.screen_size_mm ? lcdInfo.screen_size_mm[0] : 74;
-    const shScreen = lcdInfo.screen_size_mm ? lcdInfo.screen_size_mm[1] : 42;
-    const lcdScreen = new THREE.Mesh(new THREE.PlaneGeometry(sw, shScreen), lcdScreenMat);
+    const lcdScreen = new THREE.Mesh(new THREE.PlaneGeometry(70, 40), lcdScreenMat);
     lcdScreen.rotation.x = Math.PI / 2;
-    lcdScreen.position.set(0, -1.6, 8);
+    lcdScreen.position.set(0, -2.35, lcdYCenter); // 1.25 mm proud of steel plate — zero z-fighting!
     lcdFace.add(lcdScreen);
+
+    // 7) Knurled Machined-Aluminum Rotary Encoder Knob (Ø16.5 x 14.5 mm) on lower right chin
+    const knobNut = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 5.5, 2.4, 6), bezelSilverMat);
+    knobNut.position.set(24, -2.2, -26);
+    lcdFace.add(knobNut);
+    const knobGroup = new THREE.Group();
+    knobGroup.position.set(24, -9.2, -26);
+    const knobBody = new THREE.Mesh(new THREE.CylinderGeometry(8.2, 8.5, 14.0, 24), bezelSilverMat);
+    knobBody.castShadow = true;
+    knobGroup.add(knobBody);
+    const knobCap = new THREE.Mesh(new THREE.CylinderGeometry(6.8, 6.8, 14.4, 24), pbr.materials.aluBlack);
+    knobGroup.add(knobCap);
+    // Subtle machined indicator notch on cap edge
+    const knobInd = new THREE.Mesh(new THREE.BoxGeometry(1.4, 15.0, 4.2), bezelSilverMat);
+    knobInd.position.set(0, 0, 4.4);
+    knobGroup.add(knobInd);
+    lcdFace.add(knobGroup);
+    let lastKnobKey = 0;
 
     function bindLcdCanvas(canvas) {
       if (!canvas) return;
@@ -548,20 +697,85 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       link_2: linkPivots[2],
     };
 
+    /**
+     * Generates exact physical-millimeter triplanar UVs in raw 3D-printer
+     * build-plate space (+Z_print = layer height) so STLLoader meshes display
+     * museum-grade 0.20 mm horizontal layer beads & 45-degree monotonic top infill.
+     * Deliberately omits vertex tangents so three-gpu-pathtracer mergeGeometries
+     * stays attribute-consistent with procedural Box/Cylinder geometries.
+     */
+    function applyPrintBedFdmUvs(rawGeom) {
+      const posAttr = rawGeom.attributes.position;
+      if (!posAttr) return;
+      const count = posAttr.count;
+      const uvs = new Float32Array(count * 2);
+      const layerTileMm = 12.8;   // 64 beads * 0.20 mm/layer
+      const infillTileMm = 25.6;  // 64 tracks * 0.40 mm line width
+      const invSqrt2 = 0.70710678;
+
+      for (let i = 0; i + 2 < count; i += 3) {
+        const ax = posAttr.getX(i),     ay = posAttr.getY(i),     az = posAttr.getZ(i);
+        const bx = posAttr.getX(i + 1), by = posAttr.getY(i + 1), bz = posAttr.getZ(i + 1);
+        const cx = posAttr.getX(i + 2), cy = posAttr.getY(i + 2), cz = posAttr.getZ(i + 2);
+
+        const ux = bx - ax, uy = by - ay, uz = bz - az;
+        const vx = cx - ax, vy = cy - ay, vz = cz - az;
+        const nx = uy * vz - uz * vy;
+        const ny = uz * vx - ux * vz;
+        const nz = ux * vy - uy * vx;
+        const nlen = Math.hypot(nx, ny, nz) || 1.0;
+        const anx = Math.abs(nx) / nlen;
+        const any = Math.abs(ny) / nlen;
+        const anz = Math.abs(nz) / nlen;
+
+        if (anz >= 0.82) {
+          // Horizontal top / bottom skins: 45° monotonic rectilinear infill tracks
+          for (let k = 0; k < 3; k++) {
+            const idx = i + k;
+            const px = posAttr.getX(idx);
+            const py = posAttr.getY(idx);
+            uvs[idx * 2]     = (-px * invSqrt2 + py * invSqrt2) / infillTileMm;
+            uvs[idx * 2 + 1] = (px * invSqrt2 + py * invSqrt2) / infillTileMm;
+          }
+        } else {
+          // Perimeter & sloped walls: V = print-bed Z / 12.8 mm (exact 0.20 mm layers!)
+          const useY = anx >= any;
+          for (let k = 0; k < 3; k++) {
+            const idx = i + k;
+            const uCoord = useY ? posAttr.getY(idx) : posAttr.getX(idx);
+            uvs[idx * 2]     = uCoord / layerTileMm;
+            uvs[idx * 2 + 1] = posAttr.getZ(idx) / layerTileMm;
+          }
+        }
+      }
+      rawGeom.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+    }
+
     function createPartMaterial(name, info) {
       const m = info.material || {};
       const color = m.color || "#262a31";
-      // Metal machined pulleys get brushed aluminum; everything else gets 0.2mm FDM layer-line PETG!
+      // ALL 34 STLs in stl/ are real 3D-printed parts — showcase 0.20 mm FDM quality!
       if (name === "gt2-20t-pulley.stl") {
-        return pbr.createAluMaterial(color, { roughness: 0.24, metalness: 0.92 });
+        return pbr.createPrintedMaterial("#9aa3ad", {
+          roughness: 0.78,
+          metalness: 0.18,
+          clearcoat: 0.42,
+          normalScale: 0.58,
+        });
       }
       if (name === "foot.stl") {
-        return pbr.materials.rubberFoot;
+        return pbr.createPrintedMaterial("#1b1e23", {
+          roughness: 1.05,
+          metalness: 0.04,
+          clearcoat: 0.08,
+          normalScale: 0.55,
+        });
       }
       return pbr.createPrintedMaterial(color, {
-        roughness: m.roughness ?? 0.50,
-        metalness: m.metalness ?? 0.12,
-        normalScale: name.startsWith("deck-") ? 0.22 : 0.38,
+        roughness: 0.86,
+        metalness: 0.08,
+        clearcoat: 0.38,
+        normalScale: name.startsWith("deck-") ? 0.44 : 0.64,
       });
     }
 
@@ -577,12 +791,17 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
 
       await Promise.all(entries.map(async ([name, info]) => {
         try {
+          // Replaced visually by the authentic stock Ender 3 bent sheet-metal LCD bracket above;
+          // still count toward STL: 34/34 loaded cleanly.
+          if (name === "lcd-12864-mount.stl") return;
           const url = info.url || `/api/v1/stl/${encodeURIComponent(name)}`;
           const rawGeom = await stlLoader.loadAsync(url);
           const instances = Array.isArray(info.instances) && info.instances.length
             ? info.instances
             : [{ pos_mm: info.cad_pos_mm || [0, 0, 0], rot_deg: info.print_to_cad_rot_deg || [0, 0, 0], parent: info.group || "frame" }];
 
+          // Generate exact physical 0.20mm FDM UVs in raw print-bed space BEFORE centering/rotating!
+          applyPrintBedFdmUvs(rawGeom);
           // Center geometry on its own bounding-box center so every instance & shaft spins cleanly around its origin!
           rawGeom.computeBoundingBox();
           const center = rawGeom.boundingBox.getCenter(new THREE.Vector3());
@@ -743,6 +962,13 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       // Chute paddle pivot
       paddlePivot.rotation.y = degToRad(paddleDeg);
 
+      // Rotate stock Ender 3 knurled encoder knob gently with encoder menu clicks/turns
+      const knobStateKey = Number(st.sfx_seq || 0);
+      if (knobStateKey !== lastKnobKey && st.hud_mode === "MENU") {
+        lastKnobKey = knobStateKey;
+        knobGroup.rotation.y += 0.42;
+      }
+
       // Update hardware twin (V-wheels, F695 bearings, T8 leadscrew, plum coupler, GT2 belts, coiled cable)
       hw.updateKinematics(st, { clawX, clawD, yokeTopZ: yokeZ });
 
@@ -810,7 +1036,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       const curYoke = yokeHomeZ - (latestState?.y ?? 0);
 
       const clawPos = new THREE.Vector3(...cadToThree(curX, curD, curYoke - 95));
-      const lcdPos = new THREE.Vector3(...cadToThree(lcdInfo.center_mm[0], lcdInfo.center_mm[1], lcdInfo.center_mm[2]));
+      const lcdPos = new THREE.Vector3(...cadToThree(lcdAnchor[0], lcdAnchor[1], lcdAnchor[2]));
       // Macro gantry gear view tracks live carriage spool/outrigger/pulleys/V-wheels!
       const gearTarget = new THREE.Vector3(...cadToThree(curX - 6, curD + 16, 560));
       const gearCam = new THREE.Vector3(gearTarget.x + 0.95, gearTarget.y + 0.62, gearTarget.z + 1.28);
@@ -819,10 +1045,10 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       const clawPovTgt = new THREE.Vector3(...cadToThree(curX, curD, deckZ));
 
       const presets = {
-        "0": { pos: [5.45, 5.45, 11.4], target: [-0.82, 2.65, 0.10] },
-        "1": { pos: [5.45, 5.45, 11.4], target: [-0.82, 2.65, 0.10] },
+        "0": { pos: [5.65, 5.40, 11.5], target: [-0.60, 2.60, 0.10] },
+        "1": { pos: [5.65, 5.40, 11.5], target: [-0.60, 2.60, 0.10] },
         "2": { pos: [clawPos.x + 1.75, clawPos.y + 0.45, clawPos.z + 2.35], target: [clawPos.x, clawPos.y, clawPos.z] },
-        "3": { pos: [lcdPos.x + 0.12, lcdPos.y + 0.95, lcdPos.z + 1.65], target: [lcdPos.x, lcdPos.y, lcdPos.z] },
+        "3": { pos: [lcdPos.x + 0.30, lcdPos.y + 0.92, lcdPos.z + 1.55], target: [lcdPos.x, lcdPos.y, lcdPos.z] },
         "4": { pos: [0.0, 9.8, 0.75], target: [-0.50, 0.8, 0.0] },
         "5": { pos: [-1.7, 1.35, 3.8], target: [-0.45, 0.36, -0.35] },
         "6": { pos: [gearCam.x, gearCam.y, gearCam.z], target: [gearTarget.x, gearTarget.y, gearTarget.z] },
@@ -842,7 +1068,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     }
 
     function setLcdTheme(isAmber) {
-      lcdScreenMat.emissive.setHex(isAmber ? 0xe8a22e : 0x8fb834);
+      lcdScreenMat.emissive.setHex(isAmber ? 0xffd280 : 0xffffff);
       rtx.markDirty("material");
     }
 

@@ -356,11 +356,24 @@ export function createVSlotExtrusion(THREE, widthMm, heightMm, lengthMm, mats) {
   geom.translate(0, 0, -lengthMm * 0.5);
   geom.computeVertexNormals();
 
-  // Scale UVs on extruded walls so brushed metal texture runs cleanly along the extrusion
+  // Scale UVs per ExtrudeGeometry group:
+  //   group 0 = machined end-caps (X/Y cross-section mm)
+  //   group 1 = extruded side walls (U = perimeter mm, V = length 0..lengthMm)
+  // Keeps column-aligned die-extrusion micro-grain strictly longitudinal along V.
   const uv = geom.attributes.uv;
-  if (uv) {
+  if (uv && Array.isArray(geom.groups) && geom.groups.length >= 2) {
+    for (const grp of geom.groups) {
+      const su = grp.materialIndex === 1 ? 0.08 : 0.04;
+      const sv = grp.materialIndex === 1 ? 0.015 : 0.04;
+      const end = Math.min(uv.count, grp.start + grp.count);
+      for (let i = grp.start; i < end; i++) {
+        uv.setXY(i, uv.getX(i) * su, uv.getY(i) * sv);
+      }
+    }
+    uv.needsUpdate = true;
+  } else if (uv) {
     for (let i = 0; i < uv.count; i++) {
-      uv.setXY(i, uv.getX(i) * 0.04, uv.getY(i) * 0.04);
+      uv.setXY(i, uv.getX(i) * 0.08, uv.getY(i) * 0.015);
     }
     uv.needsUpdate = true;
   }

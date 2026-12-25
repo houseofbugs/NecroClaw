@@ -483,6 +483,61 @@ def test_vkb_flight_stick_trigger_and_analog_motion() -> None:
     print("[PASS] VKB flight stick trigger lifecycle, lockout, analog axes & state guards verified")
 
 
+def test_physical_claw_pinch_pile_and_slip() -> None:
+    # 1. Organic 16-prize pre-settled 3D pile (no overlapping spheres)
+    m_pile = nm.NecroClawMachine(seed=42)
+    assert len(m_pile.prizes) == 16, f"Expected 16 pile prizes, got {len(m_pile.prizes)}"
+    for i in range(len(m_pile.prizes)):
+        p1 = m_pile.prizes[i]
+        for j in range(i + 1, len(m_pile.prizes)):
+            p2 = m_pile.prizes[j]
+            d3 = math.sqrt((p2.x - p1.x) ** 2 + (p2.d - p1.d) ** 2 + (p2.z - p1.z) ** 2)
+            assert d3 >= (p1.radius + p2.radius - 1.5), f"Overlapping pile prizes {p1.pid}/{p2.pid}: dist={d3:.2f}"
+
+    # 2. Centered grab: StallGuard stalls e flush on prize surface, lifts > 200mm, wins mid-release!
+    m_win = nm.NecroClawMachine(grip_ma=450)
+    m_win.prizes = [nm.Prize(pid=1, x=180.0, d=165.0, radius=18.0, kind="zombie_duck")]
+    m_win.join_queue("champ")
+    for _ in range(90):
+        m_win.step_sim(0.05)
+    m_win.drop_active("champ")
+    max_z = m_win.prizes[0].z
+    stall_e = None
+    for _ in range(480):
+        m_win.step_sim(0.05)
+        max_z = max(max_z, m_win.prizes[0].z)
+        if m_win._grip_stall_hit and stall_e is None:
+            stall_e = m_win.e
+        if m_win.game_mode == "WIN":
+            break
+    assert stall_e is not None and 3.5 < stall_e < 8.2, f"Expected StallGuard surface stall, got {stall_e}"
+    assert max_z > 200.0, f"Expected physical lift > 200 mm, got {max_z:.1f}"
+    assert m_win.game_mode == "WIN", f"Expected centered physical grab WIN, got {m_win.game_mode}"
+
+    # 3. Off-center edge graze physically pushes prize aside, rocks claw, and MISSes!
+    m_miss = nm.NecroClawMachine(grip_ma=450)
+    m_miss.prizes = [nm.Prize(pid=1, x=206.0, d=165.0, radius=16.0, kind="zombie_duck")]
+    m_miss.join_queue("graze")
+    for _ in range(90):
+        m_miss.step_sim(0.05)
+    ox, od = m_miss.prizes[0].x, m_miss.prizes[0].d
+    m_miss.drop_active("graze")
+    max_sway = 0.0
+    max_z_miss = m_miss.prizes[0].z
+    for _ in range(480):
+        m_miss.step_sim(0.05)
+        max_sway = max(max_sway, abs(m_miss.swing_x) + abs(m_miss.swing_d))
+        max_z_miss = max(max_z_miss, m_miss.prizes[0].z)
+        if m_miss.game_mode == "MISS":
+            break
+    disp = math.hypot(m_miss.prizes[0].x - ox, m_miss.prizes[0].d - od)
+    assert disp > 3.0, f"Expected off-center graze to push prize > 3 mm, got {disp:.2f}"
+    assert max_sway > 0.5, f"Expected pendulum tilt > 0.5 deg, got {max_sway:.2f}"
+    assert max_z_miss < 100.0 and m_miss.game_mode == "MISS", f"Off-center graze must not magically lift: maxZ={max_z_miss:.1f}, mode={m_miss.game_mode}"
+
+    print("[PASS] 240Hz physical claw-finger contact, StallGuard stall, 3D pile & edge-graze miss verified")
+
+
 def main() -> int:
     test_stls()
     test_keepout_geometry()
@@ -493,6 +548,7 @@ def main() -> int:
     test_sim3d_endpoints_and_physics()
     test_step_registration_and_kinematics()
     test_vkb_flight_stick_trigger_and_analog_motion()
+    test_physical_claw_pinch_pile_and_slip()
     print("\nALL NECROCLAW VERIFICATION CHECKS PASSED!")
     return 0
 

@@ -106,7 +106,10 @@ function grayscaleToDataTexture(THREE, values, w, h, opts = {}) {
 // 1. Procedural PBR Micro-Textures
 // ---------------------------------------------------------------------------
 
-/** 0.2 mm FDM horizontal layer-line ridges + subtle micro-extrusion roughness. */
+/** Showcase Voron/Bambu X1C 0.20 mm FDM horizontal layer-line beads + satin crest roughness.
+ * Tile covers exactly 64 layers * 0.20 mm = 12.8 mm vertically (repeat = [1, 1];
+ * physical millimeter UVs are assigned per STL in raw print-bed space).
+ */
 function buildFdmTextures(THREE, maxAniso) {
   const w = 512;
   const h = 512;
@@ -114,49 +117,51 @@ function buildFdmTextures(THREE, maxAniso) {
   const heights = new Float32Array(w * h);
   const rough = new Float32Array(w * h);
 
-  const layers = 64; // 64 horizontal 0.2 mm beads across 512 px tile
+  const layers = 64; // 64 horizontal 0.20 mm beads across 512 px tile (12.8 mm)
   const rowJitter = new Float32Array(layers);
   const rowPhase = new Float32Array(layers);
   const rowRough = new Float32Array(layers);
   for (let l = 0; l < layers; l++) {
-    rowJitter[l] = (rng() - 0.5) * 0.16;
+    // Tight dialed-in CoreXY uniformity — virtually zero sloppy layer shift
+    rowJitter[l] = (rng() - 0.5) * 0.05; // ±0.025
     rowPhase[l] = rng() * Math.PI * 2;
-    rowRough[l] = (rng() - 0.5) * 0.08;
+    rowRough[l] = (rng() - 0.5) * 0.03;
   }
 
   for (let y = 0; y < h; y++) {
     const ly = (y / h) * layers;
     const lIdx = Math.floor(ly) % layers;
     const frac = ly - Math.floor(ly);
-    // Squished semicircular extruded bead profile (sharp crease valley, broad crest)
-    const bead = Math.pow(Math.max(0, Math.sin(frac * Math.PI)), 0.55);
-    const valley = Math.pow(1.0 - Math.abs(frac - 0.5) * 2.0, 2.0);
+    // Authentic rounded-squished parabolic bead cross-section with crisp inter-layer valley crease
+    const bead = Math.pow(Math.max(0, Math.sin(frac * Math.PI)), 0.42);
+    const crest = Math.sin(frac * Math.PI);
     const j = rowJitter[lIdx];
     const ph = rowPhase[lIdx];
     const rr = rowRough[lIdx];
 
     for (let x = 0; x < w; x++) {
       const u = x / w;
-      const microWave =
-        Math.sin(u * Math.PI * 2 * 3 + ph) * 0.045 +
-        Math.sin(u * Math.PI * 2 * 11 + ph * 1.7) * 0.025 +
-        Math.sin(u * Math.PI * 2 * 29 + y * 0.19) * 0.014;
-      const grain = (rng() - 0.5) * 0.045;
+      const microSheen =
+        Math.sin(u * Math.PI * 2 * 4 + ph) * 0.012 +
+        Math.sin(u * Math.PI * 2 * 13 + ph * 1.4) * 0.008;
+      const grain = (rng() - 0.5) * 0.018;
       const idx = y * w + x;
-      heights[idx] = clamp(bead * (0.86 + j) + microWave + grain * 0.6, 0, 1.2);
-      // Creases slightly rougher (0.64), bead crests slightly satin/glossier (0.40)
-      rough[idx] = clamp(0.64 - valley * 0.22 + rr + microWave * 0.3 + grain * 0.4, 0.34, 0.78);
+      heights[idx] = clamp(bead * (0.97 + j) + microSheen + grain * 0.4, 0, 1.15);
+      // Specular roughness contrast: crisp crease valley 0.66, lush satin bead crest 0.28
+      rough[idx] = clamp(0.66 - crest * 0.38 + rr + microSheen * 0.25 + grain * 0.25, 0.26, 0.70);
     }
   }
 
-  const repeat = [2.4, 2.4];
+  const repeat = [1.0, 1.0];
   return {
-    fdmNormalMap: heightToNormalTexture(THREE, heights, w, h, 3.1, { anisotropy: maxAniso, repeat }),
+    fdmNormalMap: heightToNormalTexture(THREE, heights, w, h, 4.6, { anisotropy: maxAniso, repeat }),
     fdmRoughnessMap: grayscaleToDataTexture(THREE, rough, w, h, { anisotropy: maxAniso, repeat }),
   };
 }
 
-/** Fine directional brushed grain for anodized black 2040/2020 & machined alu. */
+/** Longitudinal die-extrusion micro-grain strictly along V (y axis) for anodized 2040/2020 V-slots.
+ * Zero transverse striping — matches ExtrudeGeometry wall UVs where V runs 0..lengthMm!
+ */
 function buildBrushedAluTextures(THREE, maxAniso) {
   const w = 512;
   const h = 512;
@@ -164,25 +169,34 @@ function buildBrushedAluTextures(THREE, maxAniso) {
   const heights = new Float32Array(w * h);
   const rough = new Float32Array(w * h);
 
-  // Build row-correlated streaks with slow longitudinal modulation
-  for (let y = 0; y < h; y++) {
-    const baseStreak = (rng() - 0.5) * 0.58 + Math.sin(y * 0.42) * 0.08 + Math.sin(y * 1.7) * 0.06;
-    const fineStreak = (rng() - 0.5) * 0.30;
-    const ph = rng() * Math.PI * 2;
+  // Column-correlated continuous die-draw streaks along V (y)
+  const colBase = new Float32Array(w);
+  const colFine = new Float32Array(w);
+  const colPhase = new Float32Array(w);
+  for (let x = 0; x < w; x++) {
+    colBase[x] = (rng() - 0.5) * 0.36 + Math.sin(x * 0.31) * 0.04;
+    colFine[x] = (rng() - 0.5) * 0.20;
+    colPhase[x] = rng() * Math.PI * 2;
+  }
+
+  for (let x = 0; x < w; x++) {
+    const baseStreak = colBase[x];
+    const fineStreak = colFine[x];
+    const ph = colPhase[x];
     let walker = 0;
-    for (let x = 0; x < w; x++) {
-      walker = walker * 0.96 + (rng() - 0.5) * 0.09;
-      const taper = Math.sin((x / w) * Math.PI * 2 * 2 + ph) * 0.06;
-      const hVal = 0.5 + baseStreak + fineStreak * 0.7 + walker * 2.2 + taper;
+    for (let y = 0; y < h; y++) {
+      walker = walker * 0.985 + (rng() - 0.5) * 0.03;
+      const slowMod = Math.sin((y / h) * Math.PI * 2 + ph) * 0.018;
+      const hVal = 0.5 + baseStreak + fineStreak * 0.5 + walker * 1.4 + slowMod;
       const idx = y * w + x;
       heights[idx] = clamp(hVal, 0, 1);
-      // Brushed metal roughness centered ~0.28..0.38 so metalness=0.88 pops crisply
-      rough[idx] = clamp(0.31 + (baseStreak + walker) * 0.16 + (rng() - 0.5) * 0.03, 0.18, 0.46);
+      // Satin anodized metal roughness tightly centered around 0.21..0.28
+      rough[idx] = clamp(0.245 + baseStreak * 0.08 + walker * 0.06 + (rng() - 0.5) * 0.012, 0.20, 0.29);
     }
   }
 
   return {
-    brushedAluNormalMap: heightToNormalTexture(THREE, heights, w, h, 2.2, { anisotropy: maxAniso }),
+    brushedAluNormalMap: heightToNormalTexture(THREE, heights, w, h, 0.75, { anisotropy: maxAniso }),
     brushedAluRoughnessMap: grayscaleToDataTexture(THREE, rough, w, h, { anisotropy: maxAniso }),
   };
 }
@@ -702,6 +716,416 @@ function buildCaliperLcdTexture(THREE) {
   return tex;
 }
 
+/** 1024x1024 laminated hard-maple / golden-oak butcher-block workbench top (albedo + normal + roughness). */
+function buildButcherBlockTextures(THREE, maxAniso) {
+  const size = 1024;
+  const rng = mulberry32(0x42555443);
+  const albedo = createCanvas(size, size);
+  const ctx = albedo.getContext("2d");
+  const heights = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+
+  const staves = 14;
+  const staveH = size / staves;
+
+  for (let s = 0; s < staves; s++) {
+    const y0 = Math.round(s * staveH);
+    const y1 = Math.round((s + 1) * staveH);
+    // Warm honey/amber/golden-oak stave-to-stave natural variation
+    const tone = (rng() - 0.5) * 30;
+    const baseR = clamp(152 + tone + (rng() - 0.5) * 14, 114, 186);
+    const baseG = clamp(106 + tone * 0.72 + (rng() - 0.5) * 10, 74, 138);
+    const baseB = clamp(62 + tone * 0.44 + (rng() - 0.5) * 8, 42, 88);
+    const phase = rng() * Math.PI * 2;
+    const ringFreq = 0.08 + rng() * 0.07;
+    const fingerJointX = rng() > 0.42 ? Math.floor(size * (0.2 + rng() * 0.6)) : -999;
+
+    // Optional small knot per stave
+    const hasKnot = rng() > 0.72;
+    const knotX = hasKnot ? size * (0.12 + rng() * 0.76) : -999;
+    const knotY = hasKnot ? y0 + staveH * (0.25 + rng() * 0.5) : -999;
+    const knotR = 7 + rng() * 9;
+
+    for (let y = y0; y < y1 && y < size; y++) {
+      const localY = y - y0;
+      const seamDist = Math.min(localY, y1 - 1 - y);
+      const seam = seamDist < 1.5 ? -0.45 : seamDist < 3 ? -0.14 : 0.0;
+      for (let x = 0; x < size; x++) {
+        const rightSide = fingerJointX > 0 && x > fingerJointX;
+        const tShift = rightSide ? 11.0 : 0.0;
+        const ph = rightSide ? phase + 1.9 : phase;
+        const fjSeam = fingerJointX > 0 && Math.abs(x - fingerJointX) < 1.6 ? -0.35 : 0.0;
+
+        let dxK = (x - knotX) * 0.45;
+        let dyK = (y - knotY);
+        const dKnot = Math.hypot(dxK, dyK);
+        const knotPull = hasKnot ? Math.exp(-(dKnot * dKnot) / (knotR * knotR * 12)) * 9.0 : 0.0;
+        const knotDark = hasKnot ? Math.exp(-(dKnot * dKnot) / (knotR * knotR * 1.15)) : 0.0;
+
+        const wv = Math.sin(x * 0.008 + ph) * 6.5 + Math.sin(x * 0.021 + ph * 1.7) * 2.2;
+        const rings = Math.sin((localY + wv + knotPull) * ringFreq * Math.PI) * 0.5 + 0.5;
+        const earlyLate = smoothstep(0.18, 0.85, rings);
+        const pores = (Math.sin(x * 0.14 + localY * 1.9 + ph) > 0.86 ? -0.12 : 0.0) + (rng() - 0.5) * 0.04;
+        const shade = (earlyLate - 0.5) * 28 + pores * 34 - knotDark * 66 + tShift + (seam + fjSeam) * 42;
+
+        const idx = y * size + x;
+        heights[idx] = clamp(0.55 + (earlyLate - 0.5) * 0.18 + pores * 0.25 + seam * 0.55 + fjSeam * 0.4 - knotDark * 0.25, 0, 1);
+        // Satin polyurethane varnish (0.28..0.48), slightly duller inside grain pores & seams
+        rough[idx] = clamp(0.35 - earlyLate * 0.05 - pores * 0.35 + (seam < 0 ? 0.14 : 0) + knotDark * 0.12 + (rng() - 0.5) * 0.02, 0.26, 0.56);
+
+        ctx.fillStyle = `rgb(${clamp(Math.round(baseR + shade), 24, 218)},${clamp(Math.round(baseG + shade * 0.78), 18, 174)},${clamp(Math.round(baseB + shade * 0.56), 12, 128)})`;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+  }
+
+  // Subtle authentic workshop wear scratches across clearcoat
+  ctx.strokeStyle = "rgba(235, 204, 160, 0.09)";
+  for (let i = 0; i < 42; i++) {
+    const sx = rng() * size;
+    const sy = rng() * size;
+    const ang = (rng() - 0.5) * 1.4;
+    const len = 30 + rng() * 140;
+    ctx.lineWidth = 0.8 + rng() * 1.1;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
+    ctx.stroke();
+  }
+
+  const butcherBlockMap = new THREE.CanvasTexture(albedo);
+  butcherBlockMap.colorSpace = THREE.SRGBColorSpace;
+  butcherBlockMap.wrapS = THREE.RepeatWrapping;
+  butcherBlockMap.wrapT = THREE.RepeatWrapping;
+  butcherBlockMap.anisotropy = maxAniso;
+  butcherBlockMap.needsUpdate = true;
+
+  return {
+    butcherBlockMap,
+    butcherBlockNormalMap: heightToNormalTexture(THREE, heights, size, size, 2.1, { anisotropy: maxAniso }),
+    butcherBlockRoughnessMap: grayscaleToDataTexture(THREE, rough, size, size, { anisotropy: maxAniso }),
+  };
+}
+
+/** 1024x1024 painted concrete cinderblock (CMU) workshop rear wall. */
+function buildShopWallTextures(THREE, maxAniso) {
+  const size = 1024;
+  const rng = mulberry32(0x434d5557);
+  const albedo = createCanvas(size, size);
+  const ctx = albedo.getContext("2d");
+  const heights = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+
+  const rows = 8;
+  const cols = 4;
+  const rowH = size / rows;
+  const colW = size / cols;
+  const mortar = 6;
+
+  // Base recessed mortar
+  ctx.fillStyle = "#1b2025";
+  ctx.fillRect(0, 0, size, size);
+
+  for (let r = 0; r < rows; r++) {
+    const xOff = (r % 2) * (colW * 0.5);
+    const y0 = r * rowH + mortar * 0.5;
+    const bh = rowH - mortar;
+    for (let c = -1; c <= cols; c++) {
+      const x0 = c * colW + xOff + mortar * 0.5;
+      const bw = colW - mortar;
+      const v = (rng() - 0.5) * 14;
+      const rr = clamp(Math.round(44 + v), 32, 62);
+      const gg = clamp(Math.round(51 + v), 38, 70);
+      const bb = clamp(Math.round(58 + v), 44, 78);
+      ctx.fillStyle = `rgb(${rr},${gg},${bb})`;
+      ctx.fillRect(x0, y0, bw, bh);
+    }
+  }
+
+  // Paint roller stipple & aggregate speckle
+  for (let i = 0; i < 18000; i++) {
+    const px = rng() * size;
+    const py = rng() * size;
+    const light = rng() > 0.5;
+    ctx.fillStyle = light ? "rgba(255,255,255,0.025)" : "rgba(0,0,0,0.045)";
+    ctx.fillRect(px, py, 2 + rng() * 2, 2 + rng() * 2);
+  }
+
+  for (let y = 0; y < size; y++) {
+    const rIdx = Math.floor(y / rowH);
+    const ry = y % rowH;
+    const inH = ry < mortar * 0.5 || ry > rowH - mortar * 0.5;
+    const xOff = (rIdx % 2) * (colW * 0.5);
+    for (let x = 0; x < size; x++) {
+      const rx = ((x - xOff) % colW + colW) % colW;
+      const inV = rx < mortar * 0.5 || rx > colW - mortar * 0.5;
+      const isMortar = inH || inV;
+      const n = (rng() - 0.5) * 0.08;
+      const idx = y * size + x;
+      heights[idx] = isMortar ? clamp(0.18 + n, 0, 1) : clamp(0.76 + n * 1.4, 0, 1);
+      rough[idx] = isMortar ? 0.94 : clamp(0.78 + n * 0.6, 0.68, 0.88);
+    }
+  }
+
+  const repeat = [3.5, 2.2];
+  const shopWallMap = new THREE.CanvasTexture(albedo);
+  shopWallMap.colorSpace = THREE.SRGBColorSpace;
+  shopWallMap.wrapS = THREE.RepeatWrapping;
+  shopWallMap.wrapT = THREE.RepeatWrapping;
+  shopWallMap.repeat.set(repeat[0], repeat[1]);
+  shopWallMap.anisotropy = maxAniso;
+  shopWallMap.needsUpdate = true;
+
+  return {
+    shopWallMap,
+    shopWallNormalMap: heightToNormalTexture(THREE, heights, size, size, 3.2, { anisotropy: maxAniso, repeat }),
+    shopWallRoughnessMap: grayscaleToDataTexture(THREE, rough, size, size, { anisotropy: maxAniso, repeat }),
+  };
+}
+
+/** 1024x1024 perforated dark tempered hardboard pegboard (1" hole pitch). */
+function buildPegboardTextures(THREE, maxAniso) {
+  const size = 512;
+  const rng = mulberry32(0x50454742);
+  const albedo = createCanvas(size, size);
+  const ctx = albedo.getContext("2d");
+  const heights = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+
+  ctx.fillStyle = "#2d2621";
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 6000; i++) {
+    ctx.fillStyle = rng() > 0.5 ? "rgba(180,145,112,0.025)" : "rgba(0,0,0,0.04)";
+    ctx.fillRect(rng() * size, rng() * size, 2, 2);
+  }
+
+  const grid = 8; // 8x8 holes per tile
+  const step = size / grid;
+  const rHole = step * 0.145;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const gx = (x % step) - step * 0.5;
+      const gy = (y % step) - step * 0.5;
+      const d = Math.hypot(gx, gy);
+      const idx = y * size + x;
+      if (d < rHole) {
+        heights[idx] = 0.05;
+        rough[idx] = 0.96;
+      } else if (d < rHole + 2.2) {
+        heights[idx] = 0.48 + ((d - rHole) / 2.2) * 0.42;
+        rough[idx] = 0.72;
+      } else {
+        heights[idx] = 0.90 + (rng() - 0.5) * 0.025;
+        rough[idx] = 0.68 + (rng() - 0.5) * 0.04;
+      }
+    }
+  }
+
+  for (let gy = 0; gy < grid; gy++) {
+    for (let gx = 0; gx < grid; gx++) {
+      const cx = (gx + 0.5) * step;
+      const cy = (gy + 0.5) * step;
+      ctx.fillStyle = "#0e0c0a";
+      ctx.beginPath();
+      ctx.arc(cx, cy, rHole, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(92, 74, 58, 0.35)";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
+  }
+
+  const repeat = [6.0, 2.8];
+  const pegboardMap = new THREE.CanvasTexture(albedo);
+  pegboardMap.colorSpace = THREE.SRGBColorSpace;
+  pegboardMap.wrapS = THREE.RepeatWrapping;
+  pegboardMap.wrapT = THREE.RepeatWrapping;
+  pegboardMap.repeat.set(repeat[0], repeat[1]);
+  pegboardMap.anisotropy = maxAniso;
+  pegboardMap.needsUpdate = true;
+
+  return {
+    pegboardMap,
+    pegboardNormalMap: heightToNormalTexture(THREE, heights, size, size, 3.6, { anisotropy: maxAniso, repeat }),
+    pegboardRoughnessMap: grayscaleToDataTexture(THREE, rough, size, size, { anisotropy: maxAniso, repeat }),
+  };
+}
+
+/** 512x512 speckled epoxy garage concrete floor. */
+function buildConcreteFloorTextures(THREE, maxAniso) {
+  const size = 512;
+  const rng = mulberry32(0x434f4e43);
+  const albedo = createCanvas(size, size);
+  const ctx = albedo.getContext("2d");
+  const heights = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+
+  ctx.fillStyle = "#2b3036";
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle troweled cloudiness
+  for (let i = 0; i < 65; i++) {
+    const cx = rng() * size;
+    const cy = rng() * size;
+    const cr = 24 + rng() * 90;
+    const g = ctx.createRadialGradient(cx, cy, 4, cx, cy, cr);
+    g.addColorStop(0, rng() > 0.5 ? "rgba(74, 82, 92, 0.08)" : "rgba(18, 22, 26, 0.12)");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, cr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Multi-tone epoxy flakes
+  const flakes = ["#5e6670", "#8b949e", "#191d22", "#3a4048", "#aab3bc"];
+  for (let i = 0; i < 4800; i++) {
+    ctx.fillStyle = flakes[Math.floor(rng() * flakes.length)];
+    const px = rng() * size;
+    const py = rng() * size;
+    const s = 1.2 + rng() * 2.8;
+    ctx.fillRect(px, py, s, s * (0.6 + rng() * 0.7));
+  }
+
+  // Control joint seam
+  ctx.strokeStyle = "rgba(12, 15, 18, 0.65)";
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(0, size * 0.5);
+  ctx.lineTo(size, size * 0.5);
+  ctx.moveTo(size * 0.5, 0);
+  ctx.lineTo(size * 0.5, size);
+  ctx.stroke();
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const joint = Math.abs(y - size * 0.5) < 2.2 || Math.abs(x - size * 0.5) < 2.2;
+      const n = (rng() - 0.5) * 0.06;
+      const idx = y * size + x;
+      heights[idx] = joint ? 0.15 : clamp(0.62 + n, 0, 1);
+      rough[idx] = joint ? 0.90 : clamp(0.42 + n * 0.8, 0.30, 0.62);
+    }
+  }
+
+  const repeat = [8, 8];
+  const concreteFloorMap = new THREE.CanvasTexture(albedo);
+  concreteFloorMap.colorSpace = THREE.SRGBColorSpace;
+  concreteFloorMap.wrapS = THREE.RepeatWrapping;
+  concreteFloorMap.wrapT = THREE.RepeatWrapping;
+  concreteFloorMap.repeat.set(repeat[0], repeat[1]);
+  concreteFloorMap.anisotropy = maxAniso;
+  concreteFloorMap.needsUpdate = true;
+
+  return {
+    concreteFloorMap,
+    concreteFloorNormalMap: heightToNormalTexture(THREE, heights, size, size, 1.8, { anisotropy: maxAniso, repeat }),
+    concreteFloorRoughnessMap: grayscaleToDataTexture(THREE, rough, size, size, { anisotropy: maxAniso, repeat }),
+  };
+}
+
+/** Wound 1.75 mm cylindrical filament strand normal & roughness maps for bench spools. */
+function buildFilamentWindingsTextures(THREE, maxAniso) {
+  const w = 512;
+  const h = 512;
+  const rng = mulberry32(0x46494c41);
+  const heights = new Float32Array(w * h);
+  const rough = new Float32Array(w * h);
+
+  const strands = 36;
+  for (let y = 0; y < h; y++) {
+    const sy = (y / h) * strands;
+    const frac = sy - Math.floor(sy);
+    const arc = Math.pow(Math.max(0, Math.sin(frac * Math.PI)), 0.5);
+    const jitter = (rng() - 0.5) * 0.04;
+    for (let x = 0; x < w; x++) {
+      const idx = y * w + x;
+      heights[idx] = clamp(arc + jitter, 0, 1);
+      rough[idx] = clamp(0.56 - arc * 0.34, 0.18, 0.62);
+    }
+  }
+
+  return {
+    filamentNormalMap: heightToNormalTexture(THREE, heights, w, h, 3.8, { anisotropy: maxAniso, repeat: [1, 1] }),
+    filamentRoughnessMap: grayscaleToDataTexture(THREE, rough, w, h, { anisotropy: maxAniso, repeat: [1, 1] }),
+  };
+}
+
+/** Circular TH3D filament spool sticker label texture. */
+function buildSpoolLabelTexture(THREE, colorName, accentHex) {
+  const size = 256;
+  const c = createCanvas(size, size);
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#14171c";
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, 108, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = "#eef2f0";
+  ctx.textAlign = "center";
+  ctx.font = "bold 26px 'Cascadia Code', Consolas, monospace";
+  ctx.fillText("TH3D", size / 2, 68);
+  ctx.fillStyle = accentHex;
+  ctx.font = "bold 20px 'Cascadia Code', Consolas, monospace";
+  ctx.fillText("PETG 1KG", size / 2, 192);
+  ctx.fillStyle = "#c8d0d6";
+  ctx.font = "bold 14px 'Cascadia Code', Consolas, monospace";
+  ctx.fillText(colorName, size / 2, 214);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Grounded brushed-aluminum & enamel shop plaque texture ("NECROCLAW • TH3D STUDIO"). */
+function buildShopPlaqueTexture(THREE, maxAniso) {
+  const w = 1024;
+  const h = 240;
+  const c = createCanvas(w, h);
+  const ctx = c.getContext("2d");
+
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, "#1d2229");
+  grad.addColorStop(0.5, "#14181e");
+  grad.addColorStop(1, "#0f1217");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = "#adb6bf";
+  ctx.lineWidth = 8;
+  ctx.strokeRect(14, 14, w - 28, h - 28);
+  ctx.strokeStyle = "#2eb85c";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(26, 26, w - 52, h - 52);
+
+  // Corner mounting rivet highlights
+  for (const [rx, ry] of [[46, 46], [w - 46, 46], [46, h - 46], [w - 46, h - 46]]) {
+    ctx.fillStyle = "#cfd6dc";
+    ctx.beginPath();
+    ctx.arc(rx, ry, 7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#e6ece8";
+  ctx.font = "900 84px 'Cascadia Code', Consolas, sans-serif";
+  ctx.fillText("NECROCLAW", w * 0.5, h * 0.42);
+  ctx.fillStyle = "#5ad47c";
+  ctx.font = "bold 28px 'Cascadia Code', Consolas, monospace";
+  ctx.fillText("TH3D STUDIO  •  SALVAGED ARCADE BUILD", w * 0.5, h * 0.76);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 // ---------------------------------------------------------------------------
 // 2. Procedural Equirectangular HDRI DataTextures (FloatType, RGBAFormat)
 // ---------------------------------------------------------------------------
@@ -769,47 +1193,41 @@ function buildHdriDataTexture(THREE, preset) {
       let b = 0;
 
       if (!isStudio) {
-        // --- Late-Night TH3D Undead Maker Garage HDRI ---
+        // --- Natural 4800K Workshop Overhead T8 LED HDRI ---
         const sky = Math.max(0, dy);
         const floor = Math.max(0, -dy);
-        const horizon = Math.exp(-Math.pow(dy * 3.8, 2));
+        const horizon = Math.exp(-Math.pow(dy * 3.4, 2));
 
-        // Base ambient dome (moody cool slate ceiling, warm dark floor bounce)
-        r = 0.045 + sky * 0.08 + horizon * 0.09 + floor * 0.14;
-        g = 0.062 + sky * 0.11 + horizon * 0.12 + floor * 0.12;
-        b = 0.075 + sky * 0.14 + horizon * 0.11 + floor * 0.09;
+        // Balanced workshop ambient: cool-neutral ceiling, warm butcher-block wood bounce below
+        r = 0.08 + sky * 0.10 + horizon * 0.14 + floor * 0.22;
+        g = 0.085 + sky * 0.11 + horizon * 0.14 + floor * 0.16;
+        b = 0.095 + sky * 0.13 + horizon * 0.13 + floor * 0.10;
 
-        // Dual overhead LED shop light tubes (8x–13x HDR float radiance)
-        const t1 = rectLightContribution(dx, dy, dz, tube1Dir, [1, 0, 0], [0, -0.23, 0.97], 1.15, 0.08, 0.04);
-        const t2 = rectLightContribution(dx, dy, dz, tube2Dir, [1, 0, 0], [0, 0.29, 0.95], 1.15, 0.08, 0.04);
-        const led = t1 * 12.2 + t2 * 9.8;
-        r += led * 0.94;
-        g += led * 1.0;
-        b += led * 1.08;
+        // Dual overhead 4800K T8 LED shop light tubes (crisp metallic specular reflections!)
+        const t1 = rectLightContribution(dx, dy, dz, tube1Dir, [1, 0, 0], [0, -0.23, 0.97], 1.15, 0.09, 0.04);
+        const t2 = rectLightContribution(dx, dy, dz, tube2Dir, [1, 0, 0], [0, 0.29, 0.95], 1.15, 0.09, 0.04);
+        const led = t1 * 11.4 + t2 * 9.2;
+        r += led * 0.98;
+        g += led * 0.99;
+        b += led * 1.00;
 
-        // Toxic-green wall neon tube strip behind bench (-Z in Three.js)
-        const neonG = rectLightContribution(dx, dy, dz, neonBackDir, [1, 0, 0], [0, 0.97, 0.22], 0.95, 0.12, 0.09);
-        r += neonG * 0.75;
-        g += neonG * 5.2;
-        b += neonG * 1.6;
+        // Soft cool daylight garage window fill on rear-left
+        const rimL = rectLightContribution(dx, dy, dz, rimLeftDir, [0.40, 0, -0.92], [0, 1, 0], 0.72, 0.44, 0.18);
+        r += rimL * 2.1;
+        g += rimL * 2.35;
+        b += rimL * 2.65;
 
-        // Warm amber/crimson side bench accent strip
-        const neonA = rectLightContribution(dx, dy, dz, warmRightDir, [-0.46, 0, 0.89], [0, 1, 0], 0.42, 0.24, 0.16);
-        r += neonA * 4.4;
-        g += neonA * 1.95;
-        b += neonA * 0.65;
+        // Gentle warm incandescent bench task bounce from right
+        const warmR = rectLightContribution(dx, dy, dz, warmRightDir, [-0.46, 0, 0.89], [0, 1, 0], 0.56, 0.34, 0.20);
+        r += warmR * 2.4;
+        g += warmR * 1.95;
+        b += warmR * 1.45;
 
-        // Cool cyan-teal rim window on rear-left
-        const rimL = rectLightContribution(dx, dy, dz, rimLeftDir, [0.40, 0, -0.92], [0, 1, 0], 0.62, 0.36, 0.18);
-        r += rimL * 1.15;
-        g += rimL * 2.55;
-        b += rimL * 3.1;
-
-        // Subtle overhead fill halo so dark anodized extrusions separate cleanly
-        const zenithGlow = Math.pow(sky, 4.0) * 0.55;
-        r += zenithGlow * 0.75;
-        g += zenithGlow * 0.88;
-        b += zenithGlow * 1.05;
+        // Soft neutral ceiling diffuse band separating anodized aluminum edges
+        const zenithGlow = Math.pow(sky, 3.0) * 0.65;
+        r += zenithGlow * 0.92;
+        g += zenithGlow * 0.95;
+        b += zenithGlow * 1.00;
       } else {
         // --- Dark Carbon Product Studio Cyclorama HDRI ---
         const sky = Math.max(0, dy);
@@ -896,34 +1314,33 @@ function buildGarageEnvironment(THREE, textures, mats) {
   group.name = "env_garage";
   const ssrMeshes = [];
 
-  // --- Heavy Industrial Workbench Top (1400 x 950 mm, steel core + oak trim) ---
-  // Centered around machine (X=210, D=220). Top of steel slab at Z = -2.0 so
-  // the 2.0 mm ESD mat sits at Z = -2.0..0.0 with zero z-fighting.
+  // --- Solid Hard-Maple / Golden-Oak Butcher-Block Workbench Top (1400 x 950 x 44 mm) ---
+  // Top flush at Z = -2.0 so the 2.0 mm ESD mat sits cleanly at Z = -2.0..0.0 under the 4 feet.
   const benchW = 1400;
   const benchD = 950;
   const benchCx = 210;
   const benchCd = 220;
 
-  const benchSlab = makeBox(THREE, group, benchW, benchD, 36, benchCx, benchCd, -20.0, mats.darkSteel, false, true);
+  const benchSlab = makeBox(THREE, group, benchW, benchD, 44, benchCx, benchCd, -24.0, mats.butcherBlock, false, true);
   ssrMeshes.push(benchSlab);
 
-  // Oak front/side/rear butcher-block edge trim (Z = -40..-1.6, flush bezel around mat)
-  makeBox(THREE, group, benchW + 24, 24, 40, benchCx, benchCd - benchD / 2 - 12, -21.8, mats.oakTrim, false, true);
-  makeBox(THREE, group, benchW + 24, 24, 40, benchCx, benchCd + benchD / 2 + 12, -21.8, mats.oakTrim, false, true);
-  makeBox(THREE, group, 24, benchD, 40, benchCx - benchW / 2 - 12, benchCd, -21.8, mats.oakTrim, false, true);
-  makeBox(THREE, group, 24, benchD, 40, benchCx + benchW / 2 + 12, benchCd, -21.8, mats.oakTrim, false, true);
+  // Solid hardwood edge trim framing the butcher-block slab
+  makeBox(THREE, group, benchW + 16, 16, 46, benchCx, benchCd - benchD / 2 - 4, -24.0, mats.butcherBlockEdge, false, true);
+  makeBox(THREE, group, benchW + 16, 16, 46, benchCx, benchCd + benchD / 2 + 4, -24.0, mats.butcherBlockEdge, false, true);
+  makeBox(THREE, group, 16, benchD, 46, benchCx - benchW / 2 - 4, benchCd, -24.0, mats.butcherBlockEdge, false, true);
+  makeBox(THREE, group, 16, benchD, 46, benchCx + benchW / 2 + 4, benchCd, -24.0, mats.butcherBlockEdge, false, true);
 
-  // Steel frame skirt + 4 heavy bench legs extending downward
+  // Matte-black powder-coated steel shop legs & cross stringers
   for (const lx of [benchCx - 640, benchCx + 640]) {
     for (const ld of [benchCd - 410, benchCd + 410]) {
-      makeBox(THREE, group, 48, 48, 820, lx, ld, -448, mats.aluBlack, false, false);
+      makeBox(THREE, group, 50, 50, 820, lx, ld, -456, mats.aluBlack, false, false);
     }
   }
-  makeBox(THREE, group, 1320, 40, 40, benchCx, benchCd - 410, -68, mats.aluBlack, false, false);
-  makeBox(THREE, group, 1320, 40, 40, benchCx, benchCd + 410, -68, mats.aluBlack, false, false);
+  makeBox(THREE, group, 1320, 42, 42, benchCx, benchCd - 410, -72, mats.aluBlack, false, false);
+  makeBox(THREE, group, 1320, 42, 42, benchCx, benchCd + 410, -72, mats.aluBlack, false, false);
 
-  // Dark concrete workshop floor far beneath bench (prevents void under bench)
-  const garageFloor = makeBox(THREE, group, 4200, 3600, 20, benchCx, benchCd + 200, -868, mats.garageFloor, false, true);
+  // Speckled epoxy garage concrete floor beneath bench
+  const garageFloor = makeBox(THREE, group, 4400, 3800, 20, benchCx, benchCd + 200, -876, mats.garageFloor, false, true);
   garageFloor.name = "garage_concrete_floor";
 
   // --- ESD Soldering Mat (960 x 700 x 2.0 mm, TOP FLUSH AT Z = 0.0) ---
@@ -942,77 +1359,88 @@ function buildGarageEnvironment(THREE, textures, mats) {
   const gndWire = new THREE.Mesh(new THREE.TubeGeometry(gndCurve, 24, 1.8, 8, false), mats.rubberFoot);
   group.add(gndWire);
 
-  // --- Rear Industrial Wall + Glowing TH3D / NECROCLAW Neon Sign ---
-  // Wall sits behind workbench at D = 735 mm, facing front (-D CAD / +Z Three.js)
-  const backWallMat = new THREE.MeshStandardMaterial({
-    color: 0x12181c,
-    roughness: 0.88,
-    metalness: 0.14,
-    side: THREE.FrontSide,
-  });
-  const backWall = new THREE.Mesh(new THREE.PlaneGeometry(3600, 2050), backWallMat);
+  // --- Painted Cinderblock Shop Wall + Perforated Pegboard Tool Organizer ---
+  const backWall = new THREE.Mesh(new THREE.PlaneGeometry(3600, 2050), mats.shopWall);
   backWall.position.set(benchCx, 735, 165);
-  // PlaneGeometry default normal is +Z; rotate so normal faces -Y (toward viewer front D=0)
   backWall.rotation.x = Math.PI / 2;
   backWall.receiveShadow = true;
   group.add(backWall);
 
   // Vertical industrial rack uprights flanking bench rear edge
-  for (const rx of [-360, 780]) {
+  for (const rx of [-430, 850]) {
     makeBox(THREE, group, 30, 30, 1080, rx, 706, 510, mats.aluBlack, true, true);
   }
-  makeBox(THREE, group, 1180, 26, 26, benchCx, 706, 980, mats.aluBlack, true, true);
+  makeBox(THREE, group, 1320, 26, 26, benchCx, 706, 980, mats.aluBlack, true, true);
 
-  // Subtle wall-mounted LED cove bounce bar along top rear of wall
-  const rearStripMat = new THREE.MeshStandardMaterial({
-    color: 0x39ff6a,
-    emissive: 0x39ff6a,
-    emissiveIntensity: 3.4,
-    roughness: 0.2,
-    metalness: 0.0,
-  });
-  makeBox(THREE, group, 1100, 8, 8, benchCx, 726, 86, rearStripMat, false, false);
+  // Perforated hardboard pegboard (1240 x 580 x 8 mm at D = 718 mm, Z = 160..740 mm)
+  const pegW = 1240;
+  const pegH = 580;
+  const pegZ = 450;
+  makeBox(THREE, group, pegW, 8, pegH, benchCx, 718, pegZ, mats.pegboard, false, true);
+  // Slim hardwood/alu frame trim around pegboard
+  makeBox(THREE, group, pegW + 24, 18, 16, benchCx, 715, pegZ + pegH / 2 + 8, mats.butcherBlockEdge, true, true);
+  makeBox(THREE, group, pegW + 24, 18, 16, benchCx, 715, pegZ - pegH / 2 - 8, mats.butcherBlockEdge, true, true);
+  makeBox(THREE, group, 16, 18, pegH, benchCx - pegW / 2 - 8, 715, pegZ, mats.butcherBlockEdge, true, true);
+  makeBox(THREE, group, 16, 18, pegH, benchCx + pegW / 2 + 8, 715, pegZ, mats.butcherBlockEdge, true, true);
 
-  // Main Glowing "NECROCLAW / TH3D" Neon Sign Plaque (D = 716 mm, facing front -D)
-  const signTex = textures.neonSignTexture;
-  const signW = 920;
-  const signH = 345;
-  const signZ = 655;
-  const signBack = makeBox(THREE, group, signW + 24, 18, signH + 24, benchCx, 720, signZ, mats.aluBlack, true, false);
-  ssrMeshes.push(signBack);
+  // Grounded Brushed-Aluminum & Enamel Shop Plaque ("NECROCLAW • TH3D STUDIO")
+  const plaqueTex = textures.shopPlaqueTexture;
+  makeBox(THREE, group, 376, 10, 96, benchCx, 709, 672, mats.aluBlack, true, true);
+  const plaqueFace = new THREE.Mesh(
+    new THREE.PlaneGeometry(360, 84),
+    new THREE.MeshStandardMaterial({
+      map: plaqueTex,
+      roughness: 0.34,
+      metalness: 0.62,
+    }),
+  );
+  plaqueFace.position.set(benchCx, 703.2, 672);
+  plaqueFace.rotation.x = Math.PI / 2;
+  group.add(plaqueFace);
 
-  const signFaceMat = new THREE.MeshStandardMaterial({
-    map: signTex,
-    emissive: new THREE.Color(0xffffff),
-    emissiveMap: signTex,
-    emissiveIntensity: 2.35,
-    roughness: 0.35,
-    metalness: 0.15,
-  });
-  const signFace = new THREE.Mesh(new THREE.PlaneGeometry(signW, signH), signFaceMat);
-  signFace.position.set(benchCx, 709.5, signZ);
-  signFace.rotation.x = Math.PI / 2;
-  group.add(signFace);
+  // Hanging 3D Pegboard Tools (left side: wrenches & L-square; right side: flush cutters & spare GT2 belt)
+  const wrenchSpecs = [
+    { x: -330, h: 170, w: 14 },
+    { x: -292, h: 152, w: 13 },
+    { x: -256, h: 134, w: 12 },
+    { x: -222, h: 118, w: 11 },
+  ];
+  for (const ws of wrenchSpecs) {
+    makeCyl(THREE, group, 2.2, 2.2, 22, 8, ws.x, 704, 595, mats.chrome, 0, 0, 0, true, false);
+    makeBox(THREE, group, ws.w, 5, ws.h, ws.x, 698, 595 - ws.h * 0.5 + 8, mats.chrome, true, true);
+    makeCyl(THREE, group, ws.w * 0.95, ws.w * 0.95, 5, 14, ws.x, 698, 595 + 6, mats.chrome, Math.PI / 2, 0, 0, true, false);
+    makeCyl(THREE, group, ws.w * 0.85, ws.w * 0.85, 5, 14, ws.x, 698, 595 - ws.h + 8, mats.chrome, Math.PI / 2, 0, 0, true, false);
+  }
+  // Steel carpenter L-square
+  makeBox(THREE, group, 140, 3, 22, -245, 705, 360, mats.steel, true, true);
+  makeBox(THREE, group, 22, 3, 190, -304, 705, 276, mats.steel, true, true);
 
-  // Physical HDR neon glass tube border rails around sign (toxic green top/bot + crimson sides)
-  const tubeGreenMat = new THREE.MeshStandardMaterial({
-    color: 0x7aff9a,
-    emissive: 0x39ff6a,
-    emissiveIntensity: 5.5,
-    roughness: 0.12,
-    metalness: 0.0,
-  });
-  const tubeAmberMat = new THREE.MeshStandardMaterial({
-    color: 0xffb366,
-    emissive: 0xff5428,
-    emissiveIntensity: 5.2,
-    roughness: 0.12,
-    metalness: 0.0,
-  });
-  makeCyl(THREE, group, 4.5, 4.5, signW + 8, 12, benchCx, 704, signZ + signH / 2 + 2, tubeGreenMat, 0, 0, Math.PI / 2, false, false);
-  makeCyl(THREE, group, 4.5, 4.5, signW + 8, 12, benchCx, 704, signZ - signH / 2 - 2, tubeGreenMat, 0, 0, Math.PI / 2, false, false);
-  makeCyl(THREE, group, 4.5, 4.5, signH + 6, 12, benchCx - signW / 2 - 2, 704, signZ, tubeAmberMat, Math.PI / 2, 0, 0, false, false);
-  makeCyl(THREE, group, 4.5, 4.5, signH + 6, 12, benchCx + signW / 2 + 2, 704, signZ, tubeAmberMat, Math.PI / 2, 0, 0, false, false);
+  // Right side: orange/black flush side-cutters + coiled spare GT2 belt
+  makeCyl(THREE, group, 2.2, 2.2, 22, 8, 635, 704, 575, mats.chrome, 0, 0, 0, true, false);
+  makeBox(THREE, group, 12, 6, 86, 622, 698, 535, mats.petgOrange, true, true).rotation.y = 0.16;
+  makeBox(THREE, group, 12, 6, 86, 648, 698, 535, mats.petgOrange, true, true).rotation.y = -0.16;
+  makeBox(THREE, group, 26, 5, 36, 635, 698, 586, mats.steel, true, true);
+  const beltLoop = new THREE.Mesh(new THREE.TorusGeometry(46, 4.5, 10, 28), mats.gt2Belt);
+  beltLoop.position.set(740, 697, 520);
+  beltLoop.rotation.x = Math.PI / 2;
+  beltLoop.castShadow = true;
+  group.add(beltLoop);
+
+  // Upper hardwood & steel bracket shop shelf (Z = 780 mm) w/ 3 Akro-Mils parts bins + IPA bottle
+  makeBox(THREE, group, 1180, 190, 22, benchCx, 638, 780, mats.butcherBlock, true, true);
+  for (const bx of [-290, benchCx, 710]) {
+    makeBox(THREE, group, 16, 175, 16, bx, 645, 761, mats.aluBlack, true, true);
+    makeBox(THREE, group, 16, 16, 140, bx, 718, 700, mats.aluBlack, true, true);
+  }
+  const binBlue = new THREE.MeshStandardMaterial({ color: 0x1e5c9a, roughness: 0.42, metalness: 0.06 });
+  const binRed = new THREE.MeshStandardMaterial({ color: 0x9e2a2e, roughness: 0.42, metalness: 0.06 });
+  makeBox(THREE, group, 98, 122, 74, -220, 636, 828, binBlue, true, true);
+  makeBox(THREE, group, 98, 122, 74, -108, 636, 828, binRed, true, true);
+  makeBox(THREE, group, 98, 122, 74, 4, 636, 828, binBlue, true, true);
+  // Translucent amber/white IPA spray bottle on right end of shelf
+  makeCyl(THREE, group, 26, 28, 128, 20, 695, 628, 855, mats.petgDark, Math.PI / 2, 0, 0, true, true);
+  makeCyl(THREE, group, 10, 12, 28, 16, 695, 628, 932, mats.aluRaw, Math.PI / 2, 0, 0, true, true);
+  makeBox(THREE, group, 16, 44, 18, 695, 620, 950, mats.petgCrimson, true, true);
 
   // --- Physical Overhead Dual-Tube LED Shop Light Fixture (Z = 980 mm) ---
   const fixGroup = new THREE.Group();
@@ -1067,25 +1495,37 @@ function buildGarageEnvironment(THREE, textures, mats) {
   makeBox(THREE, rack, 18, 22, 230, 105, 0, 120, mats.aluBlack, true, true);
   makeCyl(THREE, rack, 8, 8, 242, 16, 0, 0, 198, mats.steel, 0, 0, Math.PI / 2, true, true);
 
-  function addSpool(ox, filamentMat) {
+  function addSpool(ox, filamentMat, labelTex) {
     const sp = new THREE.Group();
     sp.position.set(ox, 0, 198);
     // Two matte charcoal flanges
     makeCyl(THREE, sp, 96, 96, 5, 32, -32, 0, 0, mats.petgDark, 0, 0, Math.PI / 2, true, true);
     makeCyl(THREE, sp, 96, 96, 5, 32, 32, 0, 0, mats.petgDark, 0, 0, Math.PI / 2, true, true);
-    // Wound glossy filament drum
-    makeCyl(THREE, sp, 78, 78, 58, 32, 0, 0, 0, filamentMat, 0, 0, Math.PI / 2, true, true);
+    // Wound 1.75mm filament strand drum
+    makeCyl(THREE, sp, 78, 78, 58, 40, 0, 0, 0, filamentMat, 0, 0, Math.PI / 2, true, true);
     // Center bore hub
     makeCyl(THREE, sp, 28, 28, 66, 20, 0, 0, 0, mats.aluBlack, 0, 0, Math.PI / 2, true, true);
+    // Circular TH3D spool sticker decal on outer flange
+    if (labelTex) {
+      const decalMat = new THREE.MeshStandardMaterial({ map: labelTex, roughness: 0.42, metalness: 0.08 });
+      const decalGeo = new THREE.CircleGeometry(72, 32);
+      const d1 = new THREE.Mesh(decalMat ? decalGeo : decalGeo, decalMat);
+      d1.position.set(35.0, 0, 0);
+      d1.rotation.y = Math.PI / 2;
+      const d2 = new THREE.Mesh(decalGeo, decalMat);
+      d2.position.set(-35.0, 0, 0);
+      d2.rotation.y = -Math.PI / 2;
+      sp.add(d1, d2);
+    }
     rack.add(sp);
   }
-  addSpool(-42, mats.petgCrimson);
-  addSpool(42, mats.filamentGreen);
+  addSpool(-42, mats.filamentRedSpool, textures.spoolLabelRed);
+  addSpool(42, mats.filamentGreenSpool, textures.spoolLabelGreen);
   group.add(rack);
 
-  // 3) Front-Right: Digital Vernier Calipers resting flush on ESD mat / steel top
+  // 3) Front-Right: Digital Vernier Calipers resting flush on ESD mat / wood bench (clear of LCD bracket!)
   const cal = new THREE.Group();
-  cal.position.set(575, 45, 0.0);
+  cal.position.set(665, 92, 0.0);
   cal.rotation.z = -0.58;
   // Main brushed steel beam
   const beam = makeBox(THREE, cal, 235, 16, 3.2, 0, 0, 1.6, mats.steel, true, true);
@@ -1266,6 +1706,14 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
   const neonSignTexture = buildNeonSignTexture(THREE, maxAniso);
   const caliperLcdTexture = buildCaliperLcdTexture(THREE);
 
+  const { butcherBlockMap, butcherBlockNormalMap, butcherBlockRoughnessMap } = buildButcherBlockTextures(THREE, maxAniso);
+  const { shopWallMap, shopWallNormalMap, shopWallRoughnessMap } = buildShopWallTextures(THREE, maxAniso);
+  const { pegboardMap, pegboardNormalMap, pegboardRoughnessMap } = buildPegboardTextures(THREE, maxAniso);
+  const { concreteFloorMap, concreteFloorNormalMap, concreteFloorRoughnessMap } = buildConcreteFloorTextures(THREE, maxAniso);
+  const { filamentNormalMap, filamentRoughnessMap } = buildFilamentWindingsTextures(THREE, maxAniso);
+  const spoolLabelRed = buildSpoolLabelTexture(THREE, "CRIMSON RED", "#e03a48");
+  const spoolLabelGreen = buildSpoolLabelTexture(THREE, "UNDEAD GREEN", "#39e668");
+  const shopPlaqueTexture = buildShopPlaqueTexture(THREE, maxAniso);
   const garageHdri = buildHdriDataTexture(THREE, "garage");
   const studioHdri = buildHdriDataTexture(THREE, "studio");
 
@@ -1282,6 +1730,23 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
     carbonTexture,
     neonSignTexture,
     caliperLcdTexture,
+    butcherBlockMap,
+    butcherBlockNormalMap,
+    butcherBlockRoughnessMap,
+    shopWallMap,
+    shopWallNormalMap,
+    shopWallRoughnessMap,
+    pegboardMap,
+    pegboardNormalMap,
+    pegboardRoughnessMap,
+    concreteFloorMap,
+    concreteFloorNormalMap,
+    concreteFloorRoughnessMap,
+    filamentNormalMap,
+    filamentRoughnessMap,
+    spoolLabelRed,
+    spoolLabelGreen,
+    shopPlaqueTexture,
     garageHdri,
     studioHdri,
   };
@@ -1299,22 +1764,22 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
   }
 
   /**
-   * Creates a 3D-printed PETG/PLA MeshPhysicalMaterial with crisp 0.2 mm FDM
-   * horizontal layer-line normals & micro-extrusion roughness variation.
+   * Creates a Voron/Bambu X1C-grade 3D-printed PETG/PLA MeshPhysicalMaterial
+   * with crisp 0.20 mm FDM horizontal layer-line normals & satin bead crests.
    */
   function createPrintedMaterial(hexColor, opts = {}) {
     const useFdmMap = opts.useFdmMap !== false;
     const mat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(hexColor ?? 0x262a31),
       metalness: opts.metalness ?? 0.08,
-      // Multiply by fdmRoughnessMap (~0.40..0.64) -> satin PETG sheen
-      roughness: opts.roughness ?? (useFdmMap ? 0.94 : 0.48),
+      // Multiply by fdmRoughnessMap (0.26..0.66) -> lush satin bead crests + matte valleys
+      roughness: opts.roughness ?? (useFdmMap ? 0.88 : 0.44),
       normalMap: useFdmMap ? fdmNormalMap : null,
-      normalScale: new THREE.Vector2(opts.normalScale ?? 0.38, opts.normalScale ?? 0.38),
+      normalScale: new THREE.Vector2(opts.normalScale ?? 0.62, opts.normalScale ?? 0.62),
       roughnessMap: useFdmMap ? fdmRoughnessMap : null,
-      clearcoat: opts.clearcoat ?? 0.16,
-      clearcoatRoughness: opts.clearcoatRoughness ?? 0.40,
-      envMapIntensity: opts.envMapIntensity ?? 1.05,
+      clearcoat: opts.clearcoat ?? 0.36,
+      clearcoatRoughness: opts.clearcoatRoughness ?? 0.24,
+      envMapIntensity: opts.envMapIntensity ?? 1.28,
     });
     if (opts.emissive !== undefined) mat.emissive = new THREE.Color(opts.emissive);
     if (opts.emissiveIntensity !== undefined) mat.emissiveIntensity = opts.emissiveIntensity;
@@ -1323,21 +1788,23 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
   }
 
   /**
-   * Creates a brushed anodized or raw machined aluminum MeshPhysicalMaterial
-   * with directional micro-grain normals, roughness, and anisotropy.
+   * Creates a brushed anodized or raw CNC-machined aluminum MeshPhysicalMaterial
+   * with subtle longitudinal die-extrusion micro-grain (zero transverse bands).
    */
   function createAluMaterial(hexColor, opts = {}) {
     const mat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(hexColor ?? 0x1b2026),
-      metalness: opts.metalness ?? 0.88,
-      // Multiply by brushedAluRoughnessMap (~0.24..0.38)
-      roughness: opts.roughness ?? 0.96,
+      color: new THREE.Color(hexColor ?? 0x242a33),
+      metalness: opts.metalness ?? 0.92,
+      // Multiply by brushedAluRoughnessMap (~0.21..0.28) -> crisp satin anodized metal
+      roughness: opts.roughness ?? 0.85,
       normalMap: brushedAluNormalMap,
-      normalScale: new THREE.Vector2(opts.normalScale ?? 0.28, opts.normalScale ?? 0.28),
+      normalScale: new THREE.Vector2(opts.normalScale ?? 0.08, opts.normalScale ?? 0.08),
       roughnessMap: brushedAluRoughnessMap,
+      clearcoat: opts.clearcoat ?? 0.16,
+      clearcoatRoughness: opts.clearcoatRoughness ?? 0.24,
       // Omit anisotropy / USE_ANISOTROPY: tangentless ExtrudeGeometry bevel UVs
       // hit normalize(vec3(0)) -> NaN in D3D11 HLSL HalfFloatType buffers.
-      envMapIntensity: opts.envMapIntensity ?? 1.38,
+      envMapIntensity: opts.envMapIntensity ?? 1.65,
     });
     if (opts.side !== undefined) mat.side = opts.side;
     return trackMat(mat);
@@ -1409,8 +1876,8 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
       clearcoatRoughness: 0.20,
       envMapIntensity: 1.2,
     })),
-    aluBlack: createAluMaterial(0x1b2026, { metalness: 0.84, roughness: 1.05, normalScale: 0.30 }),
-    aluRaw: createAluMaterial(0xcfd8dc, { metalness: 0.94, roughness: 0.82, normalScale: 0.22 }),
+    aluBlack: createAluMaterial(0x242a33, { metalness: 0.92, roughness: 0.85, normalScale: 0.08, clearcoat: 0.16, clearcoatRoughness: 0.24, envMapIntensity: 1.65 }),
+    aluRaw: createAluMaterial(0xdce3ea, { metalness: 0.96, roughness: 0.65, normalScale: 0.06, clearcoat: 0.10, clearcoatRoughness: 0.22, envMapIntensity: 1.65 }),
     steel: createAluMaterial(0xc4ced4, { metalness: 0.95, roughness: 0.68, normalScale: 0.16 }),
     chrome: trackMat(new THREE.MeshPhysicalMaterial({
       color: 0xe6edf2,
@@ -1456,16 +1923,73 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
       metalness: 0.04,
       envMapIntensity: 0.88,
     })),
+    filamentRedSpool: trackMat(new THREE.MeshPhysicalMaterial({
+      color: 0xcc2e3a,
+      metalness: 0.04,
+      roughness: 0.90,
+      normalMap: filamentNormalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: filamentRoughnessMap,
+      clearcoat: 0.38,
+      clearcoatRoughness: 0.22,
+      envMapIntensity: 1.25,
+    })),
+    filamentGreenSpool: trackMat(new THREE.MeshPhysicalMaterial({
+      color: 0x36d95f,
+      metalness: 0.04,
+      roughness: 0.90,
+      normalMap: filamentNormalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: filamentRoughnessMap,
+      clearcoat: 0.42,
+      clearcoatRoughness: 0.20,
+      envMapIntensity: 1.25,
+    })),
+    butcherBlock: trackMat(new THREE.MeshPhysicalMaterial({
+      map: butcherBlockMap,
+      normalMap: butcherBlockNormalMap,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      roughnessMap: butcherBlockRoughnessMap,
+      roughness: 1.0,
+      metalness: 0.0,
+      clearcoat: 0.28,
+      clearcoatRoughness: 0.34,
+      envMapIntensity: 1.0,
+    })),
+    butcherBlockEdge: trackMat(new THREE.MeshStandardMaterial({
+      color: 0x805632,
+      roughness: 0.48,
+      metalness: 0.0,
+    })),
+    shopWall: trackMat(new THREE.MeshStandardMaterial({
+      map: shopWallMap,
+      normalMap: shopWallNormalMap,
+      normalScale: new THREE.Vector2(0.65, 0.65),
+      roughnessMap: shopWallRoughnessMap,
+      roughness: 1.0,
+      metalness: 0.04,
+    })),
+    pegboard: trackMat(new THREE.MeshStandardMaterial({
+      map: pegboardMap,
+      normalMap: pegboardNormalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: pegboardRoughnessMap,
+      roughness: 1.0,
+      metalness: 0.02,
+    })),
     darkSteel: createAluMaterial(0x1f252a, { metalness: 0.76, roughness: 1.25, normalScale: 0.24 }),
     oakTrim: trackMat(new THREE.MeshStandardMaterial({
-      color: 0x5c3e26,
+      color: 0x6e4a2c,
       metalness: 0.0,
-      roughness: 0.68,
+      roughness: 0.56,
     })),
     garageFloor: trackMat(new THREE.MeshStandardMaterial({
-      color: 0x121518,
-      metalness: 0.06,
-      roughness: 0.86,
+      map: concreteFloorMap,
+      normalMap: concreteFloorNormalMap,
+      normalScale: new THREE.Vector2(0.40, 0.40),
+      roughnessMap: concreteFloorRoughnessMap,
+      roughness: 1.0,
+      metalness: 0.08,
     })),
     carbonCyclorama: trackMat(new THREE.MeshStandardMaterial({
       map: carbonTexture,
