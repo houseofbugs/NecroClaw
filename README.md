@@ -70,7 +70,8 @@ python software/necroclaw_sim.py --tk             # Legacy 2D Tkinter simulator 
 
 > Open **`http://127.0.0.1:8088/sim3d`** in any WebGL2 browser (supports URL flags like `?mode=pathtrace`, `?cam=6`, `?cutaway=1`, `?env=studio`).
 
-Keyboard, RTX & camera controls inside the 3D simulator:
+Keyboard, flight stick, RTX & camera controls inside the 3D simulator:
+- **VKB Flight Sticks (HOSAS / HOTAS, native `VID 0x231D` + Web Gamepad fallback)** — Left/Right stick smoothly drives proportional analog gantry movement (`X` / `Depth`, `6%` deadzone + expo curve); **Main Trigger (Stage 1)** starts a new game when idle (or from `WIN`/`MISS`) and drops the claw while playing *(3Dconnexion / SpaceMouse `VID 0xBEEF` is ignored automatically; click the `🕹️ VKB` pill to pause/resume)*
 - **`Arrow keys` / `WASD`** — Steer active player's claw (`X` / `Depth`)
 - **`Space`** — Drop claw
 - **`Q` / `E`** *(or drag / scroll the HUD rotary knob)* — Turn `12864` rotary encoder CCW / CW

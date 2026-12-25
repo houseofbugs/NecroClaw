@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 # --- Constants matching firmware/ezboard-stm32/include/ezboard_pins.h ---
 X_MAX_MM = 246.0
@@ -84,6 +84,160 @@ _WEB3D_MIME = {
     ".css": "text/css; charset=utf-8",
 }
 _STL_NAME_RE = re.compile(r"^[a-z0-9_-]+\.stl$")
+
+# --- VKB Flight Stick (HOSAS / HOTAS) Constants ---
+VKB_VENDOR_ID = 0x231D
+VKB_PID_NAMES = {
+    0x0200: "VKB EVO R",
+    0x0201: "VKB EVO L",
+}
+VKB_DEADZONE = 0.06
+VKB_EXPO = 1.45
+MAX_ANALOG_SPEED_MM_S = 125.0
+
+
+class VkbWinmmPoller:
+    """Zero-dependency Windows winmm poller for VKB flight sticks (VID 0x231D).
+
+    Explicitly filters to `wMid == 0x231D` so virtual devices like 3Dconnexion KMJ
+    (`VID 0xBEEF`) never interfere. Falls back to a safe no-op off Windows.
+    """
+
+    def __init__(self) -> None:
+        self._available = sys.platform == "win32"
+        self._winmm = None
+        self._joy_caps_cls = None
+        self._joy_info_cls = None
+        self._slots: list[tuple[int, str, float, float, float, float]] = []
+        self._last_scan = -10.0
+
+        if not self._available:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class JOYCAPSW(ctypes.Structure):
+                _fields_ = [
+                    ("wMid", wintypes.WORD),
+                    ("wPid", wintypes.WORD),
+                    ("szPname", wintypes.WCHAR * 32),
+                    ("wXmin", wintypes.UINT), ("wXmax", wintypes.UINT),
+                    ("wYmin", wintypes.UINT), ("wYmax", wintypes.UINT),
+                    ("wZmin", wintypes.UINT), ("wZmax", wintypes.UINT),
+                    ("wNumButtons", wintypes.UINT),
+                    ("wPeriodMin", wintypes.UINT), ("wPeriodMax", wintypes.UINT),
+                    ("wRmin", wintypes.UINT), ("wRmax", wintypes.UINT),
+                    ("wUmin", wintypes.UINT), ("wUmax", wintypes.UINT),
+                    ("wVmin", wintypes.UINT), ("wVmax", wintypes.UINT),
+                    ("wCaps", wintypes.UINT),
+                    ("wMaxAxes", wintypes.UINT), ("wNumAxes", wintypes.UINT),
+                    ("wMaxButtons", wintypes.UINT),
+                    ("szRegKey", wintypes.WCHAR * 32),
+                    ("szOEMVxD", wintypes.WCHAR * 260),
+                ]
+
+            class JOYINFOEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwSize", wintypes.DWORD),
+                    ("dwFlags", wintypes.DWORD),
+                    ("dwXpos", wintypes.DWORD),
+                    ("dwYpos", wintypes.DWORD),
+                    ("dwZpos", wintypes.DWORD),
+                    ("dwRpos", wintypes.DWORD),
+                    ("dwUpos", wintypes.DWORD),
+                    ("dwVpos", wintypes.DWORD),
+                    ("dwButtons", wintypes.DWORD),
+                    ("dwButtonNumber", wintypes.DWORD),
+                    ("dwPOV", wintypes.DWORD),
+                    ("dwReserved1", wintypes.DWORD),
+                    ("dwReserved2", wintypes.DWORD),
+                ]
+
+            self._ctypes = ctypes
+            self._winmm = ctypes.windll.winmm
+            self._joy_caps_cls = JOYCAPSW
+            self._joy_info_cls = JOYINFOEX
+        except Exception:
+            self._available = False
+
+    @staticmethod
+    def _shape_axis(raw: float, mn: float, mx: float) -> float:
+        span = mx - mn
+        if span <= 1.0:
+            return 0.0
+        mid = mn + span * 0.5
+        half = span * 0.5
+        v = max(-1.0, min(1.0, (raw - mid) / half))
+        av = abs(v)
+        if av <= VKB_DEADZONE:
+            return 0.0
+        mag = ((av - VKB_DEADZONE) / (1.0 - VKB_DEADZONE)) ** VKB_EXPO
+        return mag if v > 0.0 else -mag
+
+    def _scan_devices(self, now: float) -> None:
+        self._last_scan = now
+        if not self._available or self._winmm is None:
+            return
+        ctypes = self._ctypes
+        found: list[tuple[int, str, float, float, float, float]] = []
+        try:
+            num_devs = int(self._winmm.joyGetNumDevs())
+            for slot in range(num_devs):
+                caps = self._joy_caps_cls()
+                if self._winmm.joyGetDevCapsW(slot, ctypes.byref(caps), ctypes.sizeof(caps)) != 0:
+                    continue
+                if int(caps.wMid) != VKB_VENDOR_ID:
+                    continue
+                pid = int(caps.wPid)
+                label = VKB_PID_NAMES.get(pid, f"VKB 0x{pid:04X}")
+                found.append((
+                    slot,
+                    label,
+                    float(caps.wXmin),
+                    float(caps.wXmax),
+                    float(caps.wYmin),
+                    float(caps.wYmax),
+                ))
+        except Exception:
+            found = []
+        self._slots = found
+
+    def poll(self) -> tuple[bool, list[str], float, float, bool]:
+        """Return `(native_ok, devices, ax, ay, trigger_stage1)`."""
+        if not self._available or self._winmm is None:
+            return False, [], 0.0, 0.0, False
+        now = time.monotonic()
+        if (now - self._last_scan) >= 2.0:
+            self._scan_devices(now)
+        if not self._slots:
+            return False, [], 0.0, 0.0, False
+
+        ctypes = self._ctypes
+        sum_x = 0.0
+        sum_y = 0.0
+        trig = False
+        names: list[str] = []
+        dead_slot = False
+        for slot, label, xmin, xmax, ymin, ymax in self._slots:
+            info = self._joy_info_cls()
+            info.dwSize = ctypes.sizeof(info)
+            info.dwFlags = 0xFF
+            if self._winmm.joyGetPosEx(slot, ctypes.byref(info)) != 0:
+                dead_slot = True
+                continue
+            names.append(label)
+            sum_x += self._shape_axis(float(info.dwXpos), xmin, xmax)
+            sum_y += self._shape_axis(float(info.dwYpos), ymin, ymax)
+            # Main Trigger Stage 1 (HID Button 1, bit 0) only so dual-stage pulls never double-fire
+            if (int(info.dwButtons) & 0x1) != 0:
+                trig = True
+
+        if dead_slot:
+            self._last_scan = -10.0
+        ax = max(-1.0, min(1.0, sum_x))
+        ay = max(-1.0, min(1.0, sum_y))
+        return bool(names), names, ax, ay, trig
 
 LCD_W = 128
 LCD_H = 64
@@ -359,6 +513,19 @@ class NecroClawMachine:
     lock: threading.RLock = field(default_factory=threading.RLock)
     rng: random.Random = field(init=False)
 
+    # VKB flight stick (HOSAS/HOTAS) state
+    vkb_enabled: bool = True
+    _client_visible_until: float = 0.0
+    _trigger_prev: bool = False
+    _trigger_drop_lockout_until: float = 0.0
+    vkb_devices: list = field(default_factory=list)
+    vkb_x: float = 0.0
+    vkb_y: float = 0.0
+    vkb_trigger: bool = False
+    vkb_active_until: float = 0.0
+    vkb_native: bool = False
+    _vkb_poller: VkbWinmmPoller = field(default_factory=VkbWinmmPoller, repr=False)
+
     @property
     def sfx_name(self) -> str:
         return self.last_sfx
@@ -584,6 +751,69 @@ class NecroClawMachine:
             self.home_all()
             self.hud_mode = "BOOT"
             self.emit_sfx("BOOT")
+
+    def trigger_primary_action(self, source: str = "vkb") -> tuple[bool, str]:
+        """Main flight-stick trigger: start a new game if idle, or drop claw when playing."""
+        with self.lock:
+            self.vkb_active_until = self.sim_time + 2.5
+            # Do not interrupt an active drop cycle mid-flight
+            if self.game_mode in ("DROPPING", "WATCH_WIN"):
+                return False, "busy"
+            if self.game_mode != "PLAY":
+                if self.game_mode not in ("ATTRACT", "WIN", "MISS", "FAULT") or self.drop_phase != "IDLE":
+                    return False, "busy"
+                if self.estop or not self.homed:
+                    self.home_all()
+                if self.hud_mode == "BOOT":
+                    self.boot_until = self.sim_time
+                self.win_armed = False
+                self.win_latched = False
+                self.drop_phase = "IDLE"
+                self.player = self.queue.popleft() if self.queue else "vkb_pilot"
+                self.turn_deadline = self.sim_time + self.turn_seconds
+                if not self.can_drop_at(self.x, self.d):
+                    self.tx, self.td = 180.0, 165.0
+                else:
+                    self.tx, self.td = self.x, self.d
+                self.game_mode = "PLAY"
+                self.hud_mode = "PLAY"
+                self._trigger_drop_lockout_until = self.sim_time + 0.45
+                self.emit_sfx("COIN")
+                self.log_uart(f"ESP32> {source.upper()} TRIGGER -> START PLAY ({self.player})")
+                return True, "started"
+
+            # Currently in PLAY mode
+            if self.hud_mode == "MENU":
+                self.hud_mode = "PLAY"
+                self.menu_editing = False
+                self._trigger_drop_lockout_until = self.sim_time + 0.30
+                self.emit_sfx("CLICK")
+                return True, "menu_exit"
+            if self.sim_time < self._trigger_drop_lockout_until:
+                return False, "lockout"
+            if self.drop_phase != "IDLE":
+                return False, "busy"
+            ok, err = self.drop_active("operator")
+            if not ok and err == "chute_keepout":
+                self.emit_sfx("FAULT")
+                self.log_uart(f"ESP32> {source.upper()} DROP BLOCKED (CHUTE KEEPOUT)")
+            return ok, err
+
+    def apply_analog_stick(self, ax: float, ay: float, dt: float) -> None:
+        """Apply proportional 60 Hz analog gantry deflection (-1..+1, USB HID Y inverted)."""
+        ax = max(-1.0, min(1.0, float(ax)))
+        ay = max(-1.0, min(1.0, float(ay)))
+        safe_dt = max(0.0, min(float(dt), 0.1))
+        with self.lock:
+            self.vkb_x = ax
+            self.vkb_y = ay
+            if abs(ax) > 0.001 or abs(ay) > 0.001:
+                self.vkb_active_until = self.sim_time + 2.5
+                if self.game_mode == "PLAY" and self.drop_phase == "IDLE" and self.y <= 2.0:
+                    nx = min(max(self.x + ax * MAX_ANALOG_SPEED_MM_S * safe_dt, 0.0), X_MAX_MM)
+                    nd = min(max(self.d + (-ay) * MAX_ANALOG_SPEED_MM_S * safe_dt, 0.0), D_MAX_MM)
+                    self.x = self.tx = nx
+                    self.d = self.td = nd
 
     # --- Rotary Encoder (Stock Ender 3 12864 LCD) ---
     def encoder_turn(self, delta: int) -> None:
@@ -891,6 +1121,24 @@ class NecroClawMachine:
             if self.hud_mode == "BOOT" and self.sim_time >= self.boot_until:
                 self.hud_mode = "FAULT" if self.estop else "ATTRACT"
 
+            # Native Windows winmm VKB flight stick polling (only when /sim3d client is visible)
+            if self.vkb_enabled and self.sim_time <= self._client_visible_until:
+                native_ok, devs, ax, ay, trig = self._vkb_poller.poll()
+                self.vkb_native = native_ok
+                self.vkb_devices = devs
+                if native_ok:
+                    trig_edge = trig and not self._trigger_prev
+                    self._trigger_prev = trig
+                    self.vkb_trigger = trig
+                    if trig_edge:
+                        self.trigger_primary_action("vkb")
+                    self.apply_analog_stick(ax, ay, dt)
+            elif not self.vkb_enabled:
+                self._trigger_prev = False
+                self.vkb_trigger = False
+                self.vkb_x = 0.0
+                self.vkb_y = 0.0
+
             prev_x, prev_d = self.x, self.d
 
             # Smooth stepper axis motion
@@ -1179,6 +1427,16 @@ class NecroClawMachine:
                 "sfx_name": self.last_sfx,
                 "lcd_b64": base64.b64encode(self.fb.pack_bytes()).decode("ascii"),
                 "uart_tail": list(self.uart_log)[-12:],
+                "vkb": {
+                    "enabled": self.vkb_enabled,
+                    "connected": len(self.vkb_devices) > 0,
+                    "native": self.vkb_native,
+                    "devices": list(self.vkb_devices),
+                    "x": round(self.vkb_x, 3),
+                    "y": round(self.vkb_y, 3),
+                    "trigger": self.vkb_trigger,
+                    "active": self.sim_time < self.vkb_active_until,
+                },
                 "prizes": [
                     {
                         "id": p.pid,
@@ -1322,6 +1580,45 @@ def _make_handler(machine: NecroClawMachine):
                         machine.buzzer_muted = bool(body["muted"])
                     else:
                         machine.buzzer_muted = not machine.buzzer_muted
+            elif action in ("trigger", "start_or_drop"):
+                ok, result = machine.trigger_primary_action("gamepad")
+                self._json(
+                    200 if ok else 409,
+                    {
+                        "ok": ok,
+                        "action": action,
+                        "result": result,
+                        "mode": machine.game_mode,
+                        "hud_mode": machine.hud_mode,
+                        "sfx_seq": machine.sfx_seq,
+                    },
+                )
+                return
+            elif action == "stick":
+                with machine.lock:
+                    if machine.vkb_native:
+                        self._json(200, {"ok": True, "action": action, "ignored": "native_active"})
+                        return
+                    raw_x = body.get("x", 0.0)
+                    raw_y = body.get("y", 0.0)
+                    raw_dt = body.get("dt", 0.045)
+                try:
+                    machine.apply_analog_stick(float(raw_x), float(raw_y), float(raw_dt))
+                except (TypeError, ValueError):
+                    self._json(400, {"ok": False, "error": "bad_stick_values"})
+                    return
+            elif action == "vkb_toggle":
+                with machine.lock:
+                    if "enabled" in body:
+                        machine.vkb_enabled = bool(body["enabled"])
+                    else:
+                        machine.vkb_enabled = not machine.vkb_enabled
+                    machine._trigger_prev = False
+                    machine.vkb_trigger = False
+                    machine.vkb_x = 0.0
+                    machine.vkb_y = 0.0
+                self._json(200, {"ok": True, "action": action, "enabled": machine.vkb_enabled})
+                return
             else:
                 self._json(400, {"ok": False, "error": "unknown_action"})
                 return
@@ -1344,12 +1641,21 @@ def _make_handler(machine: NecroClawMachine):
             self.end_headers()
 
         def do_GET(self):
-            raw_path = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            raw_path = parsed.path
             decoded_path = unquote(raw_path)
 
             if raw_path == "/api/v1/status":
                 self._json(200, machine.status_dict())
             elif raw_path == "/api/v1/sim_state":
+                qs = parse_qs(parsed.query)
+                vis = qs.get("visible", [None])[0]
+                if vis is not None:
+                    with machine.lock:
+                        if vis in ("1", "true", "yes"):
+                            machine._client_visible_until = machine.sim_time + 1.2
+                        elif vis in ("0", "false", "no"):
+                            machine._client_visible_until = 0.0
                 self._json(200, machine.sim_state_dict(), cache_control="no-store")
             elif raw_path == "/api/v1/sim_manifest":
                 try:

@@ -114,6 +114,13 @@ export function createHudAudio({
   let timerId = null;
   let demoCounter = 1;
   let knobAngle = 0;
+  let latestVkbNative = false;
+  let latestVkbActive = false;
+  let latestVkbEnabled = true;
+  let gpTriggerPrev = false;
+  let gpTimerId = null;
+  let gpLastMs = 0;
+  let gpSentZero = true;
 
   function paintPlaceholderLcd() {
     if (!hudCtx || !imgData) return;
@@ -262,6 +269,30 @@ export function createHudAudio({
       rgbDot.style.color = st.rgb_color;
     }
 
+    if (st.vkb) {
+      latestVkbNative = Boolean(st.vkb.native);
+      latestVkbActive = Boolean(st.vkb.active);
+      latestVkbEnabled = st.vkb.enabled !== false;
+      const vkbBtn = document.getElementById("btn-vkb");
+      if (vkbBtn) {
+        const devs = Array.isArray(st.vkb.devices) ? st.vkb.devices : [];
+        let label = "🕹️ VKB: NONE";
+        if (!latestVkbEnabled) {
+          label = "🕹️ VKB: PAUSED";
+        } else if (devs.length >= 2 && devs.some((d) => d.includes("EVO L")) && devs.some((d) => d.includes("EVO R"))) {
+          label = "🕹️ VKB EVO L+R";
+        } else if (devs.length > 0) {
+          label = `🕹️ ${devs[0]}`;
+        }
+        if (st.vkb.trigger && latestVkbEnabled) {
+          label += " • TRIG";
+        }
+        vkbBtn.textContent = label;
+        vkbBtn.classList.toggle("active-green", latestVkbEnabled && st.vkb.connected && (st.vkb.active || st.vkb.trigger));
+        vkbBtn.classList.toggle("active-cyan", latestVkbEnabled && st.vkb.connected && !st.vkb.active && !st.vkb.trigger);
+      }
+    }
+
     if (Array.isArray(st.uart_tail)) {
       const uartEl = document.getElementById("uart-tail");
       if (uartEl) {
@@ -379,12 +410,17 @@ export function createHudAudio({
     on("lcd-theme-btn", () => toggleTheme());
     on("mute-btn", () => setMute(!audio.muted));
 
-    // RTX controls
+    // RTX & VKB controls
     on("btn-raytrace", () => { if (onToggleRayTrace) onToggleRayTrace(); });
     on("btn-autopt", () => { if (onToggleAutoPt) onToggleAutoPt(); });
     on("btn-world", () => { if (onToggleWorld) onToggleWorld(); });
     on("btn-glass", () => { if (onToggleGlass) onToggleGlass(); });
+    on("btn-vkb", () => simInput("vkb_toggle"));
     on("btn-snap", () => { if (onSnap) onSnap(); });
+
+    window.addEventListener("gamepadconnected", () => {
+      audio.unlock();
+    });
 
     // Interactive rotary encoder drag & wheel
     const knob = document.getElementById("enc-knob");
@@ -451,11 +487,69 @@ export function createHudAudio({
     });
   }
 
+  // Lightweight Web Gamepad fallback (ONLY active when native Windows winmm VKB poller is off)
+  function shapeFallbackAxis(v) {
+    const dz = 0.06;
+    const av = Math.abs(v || 0);
+    if (av <= dz) return 0;
+    const mag = Math.pow((av - dz) / (1 - dz), 1.45);
+    return v > 0 ? mag : -mag;
+  }
+
+  function pollGamepadFallback() {
+    if (!polling) return;
+    if (latestVkbNative || !latestVkbEnabled || document.hidden || !navigator.getGamepads) {
+      gpTriggerPrev = false;
+      return;
+    }
+    const now = performance.now();
+    const dt = gpLastMs > 0 ? Math.min(0.1, (now - gpLastMs) / 1000) : 0.045;
+    gpLastMs = now;
+    const pads = navigator.getGamepads() || [];
+    const matched = [];
+    for (const gp of pads) {
+      if (!gp || !gp.connected) continue;
+      const id = String(gp.id || "").toLowerCase();
+      // Strictly exclude 3Dconnexion / SpaceMouse / KMJ virtual joystick
+      if (/beef|256f|spacemouse|3dconnexion|kmj/.test(id)) continue;
+      if (/231d|vkb|gladiator|gunfighter/.test(id)) matched.unshift(gp);
+      else matched.push(gp);
+    }
+    if (!matched.length) {
+      gpTriggerPrev = false;
+      return;
+    }
+    let ax = 0;
+    let ay = 0;
+    let trig = false;
+    for (const gp of matched) {
+      ax += shapeFallbackAxis(gp.axes?.[0] ?? 0);
+      ay += shapeFallbackAxis(gp.axes?.[1] ?? 0);
+      if (gp.buttons?.[0]?.pressed) trig = true;
+    }
+    ax = Math.max(-1, Math.min(1, ax));
+    ay = Math.max(-1, Math.min(1, ay));
+    const trigEdge = trig && !gpTriggerPrev;
+    gpTriggerPrev = trig;
+    if (trigEdge) {
+      audio.unlock();
+      simInput("trigger");
+    }
+    if (Math.abs(ax) > 0.001 || Math.abs(ay) > 0.001) {
+      gpSentZero = false;
+      simInput("stick", { x: ax, y: ay, dt });
+    } else if (!gpSentZero) {
+      gpSentZero = true;
+      simInput("stick", { x: 0, y: 0, dt });
+    }
+  }
+
   async function pollOnce() {
     if (!polling || inFlight) return;
     inFlight = true;
     try {
-      const res = await fetch("/api/v1/sim_state", { cache: "no-store" });
+      const vis = document.hidden ? 0 : 1;
+      const res = await fetch(`/api/v1/sim_state?visible=${vis}`, { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const st = await res.json();
       updateDom(st);
@@ -473,7 +567,8 @@ export function createHudAudio({
 
   function scheduleNextPoll() {
     if (!polling) return;
-    const delay = (document.hidden || !document.hasFocus()) ? 250 : 45;
+    const fast = !document.hidden && (document.hasFocus() || latestVkbActive);
+    const delay = fast ? 45 : 250;
     timerId = window.setTimeout(async () => {
       await pollOnce();
       scheduleNextPoll();
@@ -484,7 +579,9 @@ export function createHudAudio({
     start() {
       if (polling) return;
       polling = true;
+      gpLastMs = performance.now();
       pollOnce().finally(scheduleNextPoll);
+      gpTimerId = window.setInterval(pollGamepadFallback, 45);
     },
     stop() {
       polling = false;
@@ -492,9 +589,16 @@ export function createHudAudio({
         clearTimeout(timerId);
         timerId = null;
       }
+      if (gpTimerId !== null) {
+        clearInterval(gpTimerId);
+        gpTimerId = null;
+      }
     },
     getLcdCanvas() {
       return texCanvas;
+    },
+    isStickActive() {
+      return latestVkbActive;
     },
     setMuted: setMute,
     updateRenderStatus,

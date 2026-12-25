@@ -898,9 +898,10 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     function animate(now = 0) {
       if (!running) return;
       rafId = requestAnimationFrame(animate);
-      // Pause rendering when tab is hidden; pace 60 FPS focused / 10 FPS unfocused
+      // Pause rendering when tab is hidden; pace 60 FPS focused OR during active VKB stick input, 10 FPS unfocused
       if (document.hidden) return;
-      const minInterval = document.hasFocus() ? 16.5 : 100.0;
+      const stickActive = Boolean(latestState?.vkb?.active);
+      const minInterval = (document.hasFocus() || stickActive) ? 16.5 : 100.0;
       if (now - lastFrameMs < minInterval) return;
       lastFrameMs = now;
       if (camGoal) {

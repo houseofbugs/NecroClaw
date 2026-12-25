@@ -433,6 +433,56 @@ def test_step_registration_and_kinematics() -> None:
     print("[PASS] STEP-locked CAD registration, shaft axes, drivetrain radians, hero prizes & HTTP/1.1 verified")
 
 
+def test_vkb_flight_stick_trigger_and_analog_motion() -> None:
+    m = nm.NecroClawMachine(seed=42)
+    m.vkb_enabled = True
+    m.step_sim(3.0)  # finish BOOT -> ATTRACT
+    assert m.game_mode == "ATTRACT"
+
+    # 1. Trigger in ATTRACT starts a fresh PLAY session immediately
+    ok, res = m.trigger_primary_action("vkb")
+    assert ok is True and res == "started"
+    assert m.game_mode == "PLAY" and m.hud_mode == "PLAY" and m.player == "vkb_pilot"
+    assert m.tx == 180.0 and m.td == 165.0
+
+    # 2. Immediate second trigger pull (< 0.45s lockout) must NOT drop claw
+    ok2, res2 = m.trigger_primary_action("vkb")
+    assert ok2 is False and res2 == "lockout"
+    assert m.game_mode == "PLAY" and m.drop_phase == "IDLE"
+
+    # 3. Analog stick moves +X right, -ay forward (+D deeper into cabinet), and cancels auto-glide
+    m.x = 120.0
+    m.d = 100.0
+    m.tx = 180.0
+    m.td = 165.0
+    m.apply_analog_stick(0.8, -0.6, 0.2)
+    assert m.x > 120.0 and m.d > 100.0
+    assert abs(m.tx - m.x) < 1e-6 and abs(m.td - m.d) < 1e-6
+
+    # 4. Trigger after lockout over valid playfield drops the claw
+    m.x = m.tx = 180.0
+    m.d = m.td = 165.0
+    m.step_sim(0.55)
+    ok3, res3 = m.trigger_primary_action("vkb")
+    assert ok3 is True and res3 == "ok"
+    assert m.game_mode == "DROPPING" and m.drop_phase == "LOWERING"
+
+    # 5. Trigger during active drop is ignored cleanly
+    ok4, res4 = m.trigger_primary_action("vkb")
+    assert ok4 is False and res4 == "busy"
+    assert m.game_mode == "DROPPING"
+
+    # 6. Trigger during WIN / MISS celebration starts a fresh PLAY game immediately
+    m.game_mode = "WIN"
+    m.hud_mode = "WIN"
+    m.drop_phase = "IDLE"
+    m.y = m.ty = 0.0
+    ok5, res5 = m.trigger_primary_action("vkb")
+    assert ok5 is True and res5 == "started" and m.game_mode == "PLAY"
+
+    print("[PASS] VKB flight stick trigger lifecycle, lockout, analog axes & state guards verified")
+
+
 def main() -> int:
     test_stls()
     test_keepout_geometry()
@@ -442,6 +492,7 @@ def main() -> int:
     test_http_api_and_auth()
     test_sim3d_endpoints_and_physics()
     test_step_registration_and_kinematics()
+    test_vkb_flight_stick_trigger_and_analog_motion()
     print("\nALL NECROCLAW VERIFICATION CHECKS PASSED!")
     return 0
 
