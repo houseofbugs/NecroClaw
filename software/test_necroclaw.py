@@ -11,11 +11,17 @@ Verifies:
   5. API-key authentication & CSV formula-injection neutralization.
   6. 128x64 ST7920 LCD framebuffer rendering & rotary-encoder service menu across all modes.
   7. Live embedded HTTP REST API endpoints.
+  8. Full 3D WebGL2/Three.js simulator manifest, binary STL streaming, path-traversal guards,
+     60 Hz 3D physics state (`lcd_b64`, pendulum sway, spool/leadscrew, chute paddle, 3D prizes),
+     and `/api/v1/sim_input` controls.
 """
 from __future__ import annotations
 
+import base64
+import http.client
 import json
 import math
+import struct
 import sys
 import urllib.error
 import urllib.request
@@ -191,6 +197,135 @@ def test_http_api_and_auth() -> None:
     print("[PASS] Live HTTP REST API & X-API-Key authentication verified")
 
 
+def _raw_http_status(port: int, raw_target: str) -> int:
+    """Send an un-normalized HTTP GET target over a raw connection to test path traversal guards."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.request("GET", raw_target)
+        resp = conn.getresponse()
+        resp.read()
+        return resp.status
+    finally:
+        conn.close()
+
+
+def test_sim3d_endpoints_and_physics() -> None:
+    m = nm.NecroClawMachine(api_key="test-secret-key", require_auth=True)
+    # Verify MSB-first 1024-byte ST7920 packing bit order directly
+    m.fb.clear(0)
+    m.fb.px(0, 0, 1)
+    m.fb.px(7, 0, 1)
+    packed = m.fb.pack_bytes()
+    assert len(packed) == 1024 and packed[0] == 0x81, f"Expected MSB-first 0x81, got {packed[0]:#x}"
+    m.render_lcd()
+
+    srv = nm.start_api_server(m, port=0)
+    port = srv.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    try:
+        # 1. GET /api/v1/sim_manifest schema & all parts exist in stl/
+        with urllib.request.urlopen(f"{base}/api/v1/sim_manifest", timeout=5) as r:
+            assert r.status == 200
+            manifest = json.loads(r.read().decode("utf-8"))
+        assert "coordinate_system" in manifest and "frame_extrusions" in manifest
+        parts = manifest.get("parts", {})
+        assert len(parts) == 34, f"Expected 34 manifest parts, got {len(parts)}"
+        for part_name, meta in parts.items():
+            assert (STL_DIR / part_name).is_file(), f"Manifest part missing in stl/: {part_name}"
+            assert len(meta["size_mm"]) == 3 and len(meta["bounds_mm"]) == 2
+            assert len(meta["print_to_cad_rot_deg"]) == 3 and len(meta["offset_mm"]) == 3
+            assert "group" in meta and "material" in meta
+
+        # 2. GET /api/v1/stl/claw-cage.stl valid binary STL bytes & traversal rejection
+        with urllib.request.urlopen(f"{base}/api/v1/stl/claw-cage.stl", timeout=5) as r:
+            assert r.status == 200
+            assert "application/octet-stream" in r.headers.get("Content-Type", "")
+            stl_raw = r.read()
+        assert len(stl_raw) > 84
+        tri_count = struct.unpack_from("<I", stl_raw, 80)[0]
+        assert tri_count > 0 and len(stl_raw) == 84 + 50 * tri_count, "Invalid binary STL byte length"
+
+        for bad_stl in (
+            "/api/v1/stl/../README.md",
+            "/api/v1/stl/..%2FREADME.md",
+            "/api/v1/stl/..%5CREADME.md",
+            "/api/v1/stl/does-not-exist.stl",
+        ):
+            code = _raw_http_status(port, bad_stl)
+            assert code in (400, 404), f"Expected 400/404 for {bad_stl}, got {code}"
+
+        # 3. GET /api/v1/sim_state fields & 3D physics values
+        m.tx, m.td = 140.0, 120.0
+        for _ in range(6):
+            m.step_sim(0.02)
+        with urllib.request.urlopen(f"{base}/api/v1/sim_state", timeout=5) as r:
+            assert r.status == 200
+            st = json.loads(r.read().decode("utf-8"))
+        for key in (
+            "lcd_b64", "paddle_deg", "swing_x", "swing_d",
+            "spool_rad", "screw_rad", "sfx_seq", "prizes",
+        ):
+            assert key in st, f"sim_state missing required key: {key}"
+        lcd_raw = base64.b64decode(st["lcd_b64"])
+        assert len(lcd_raw) == 1024, f"lcd_b64 decoded to {len(lcd_raw)} bytes (expected 1024)"
+        assert -10.0 <= st["swing_x"] <= 10.0 and -10.0 <= st["swing_d"] <= 10.0
+        assert abs(st["swing_x"]) > 0.0 or abs(st["swing_d"]) > 0.0, "Expected non-zero pendulum sway on carriage move"
+        assert isinstance(st["prizes"], list) and len(st["prizes"]) > 0
+        assert {"id", "x", "d", "z", "r", "color", "held", "won", "falling", "kind"} <= set(st["prizes"][0].keys())
+
+        # 4. POST /api/v1/sim_input (enc_click, enc_turn, win_switch, respawn, power_cycle)
+        def post_input(payload: dict) -> dict:
+            req = urllib.request.Request(
+                f"{base}/api/v1/sim_input",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                assert resp.status == 200
+                return json.loads(resp.read().decode("utf-8"))
+
+        seq0 = st["sfx_seq"]
+        r_click = post_input({"action": "enc_click"})
+        assert r_click["ok"] is True and r_click["hud_mode"] == "MENU" and r_click["sfx_seq"] > seq0
+        r_turn = post_input({"action": "enc_turn", "delta": 2})
+        assert r_turn["ok"] is True and m.menu_idx == 2 and r_turn["sfx_seq"] > r_click["sfx_seq"]
+        r_win = post_input({"action": "win_switch"})
+        assert r_win["ok"] is True
+        m.step_sim(0.05)
+        assert m.paddle_deg > 0.0, "Expected chute paddle deflection after win_switch"
+        r_respawn = post_input({"action": "respawn"})
+        assert r_respawn["ok"] is True and len(m.prizes) > 0
+        r_pwr = post_input({"action": "power_cycle"})
+        assert r_pwr["ok"] is True and r_pwr["hud_mode"] == "BOOT" and m.x == 0.0 and m.d == 0.0
+
+        # 5. GET /sim3d HTML, /web3d/scene3d.js JS, and /web3d/* traversal rejection
+        with urllib.request.urlopen(f"{base}/sim3d", timeout=3) as r:
+            assert r.status == 200
+            assert "text/html" in r.headers.get("Content-Type", "")
+            html_body = r.read().decode("utf-8")
+            assert "importmap" in html_body and "scene3d.js" in html_body
+
+        with urllib.request.urlopen(f"{base}/web3d/scene3d.js", timeout=3) as r:
+            assert r.status == 200
+            assert "javascript" in r.headers.get("Content-Type", "")
+            js_body = r.read().decode("utf-8")
+            assert "createScene3D" in js_body
+
+        for bad_web in (
+            "/web3d/../README.md",
+            "/web3d/..%2FREADME.md",
+            "/web3d/..%2Fnecroclaw_machine.py",
+            "/web3d/necroclaw_machine.py",
+        ):
+            code = _raw_http_status(port, bad_web)
+            assert code in (400, 404), f"Expected 400/404 for {bad_web}, got {code}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    print("[PASS] Full 3D simulator manifest, STL streaming, sim_state/sim_input & traversal guards verified")
+
+
 def main() -> int:
     test_stls()
     test_keepout_geometry()
@@ -198,6 +333,7 @@ def main() -> int:
     test_queue_security_and_turn_isolation()
     test_lcd_and_rotary_menu()
     test_http_api_and_auth()
+    test_sim3d_endpoints_and_physics()
     print("\nALL NECROCLAW VERIFICATION CHECKS PASSED!")
     return 0
 

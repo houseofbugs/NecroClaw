@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NecroClaw 3D Simulator — TH3D Studio</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.165.0/examples/jsm/"
+      }
+    }
+  </script>
+  <style>
+    :root {
+      --bg-0: #0a0e10;
+      --bg-1: #12181c;
+      --panel: rgba(11, 16, 17, 0.84);
+      --panel-solid: #0f1517;
+      --border: rgba(88, 130, 108, 0.34);
+      --border-hi: rgba(57, 255, 106, 0.52);
+      --text: #e3f0e8;
+      --muted: #7f9a8b;
+      --green: #39ff6a;
+      --amber: #ffba3b;
+      --crimson: #ff3c54;
+      --cyan: #4de2c4;
+      --lcd-bg: #8fb834;
+      --lcd-fg: #10240b;
+      --mono: "Cascadia Code", "Consolas", "SFMono-Regular", Menlo, monospace;
+      --sans: "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: radial-gradient(circle at 58% 42%, #1e282e 0%, #101619 52%, #070a0b 100%);
+      color: var(--text);
+      font-family: var(--sans);
+      user-select: none;
+    }
+
+    #viewport {
+      position: fixed; inset: 0; width: 100%; height: 100%;
+      z-index: 0;
+    }
+    #viewport canvas {
+      display: block; width: 100% !important; height: 100% !important;
+      outline: none;
+    }
+
+    /* Subtle top-right branding badge */
+    #brand-badge {
+      position: fixed; top: 14px; right: 16px; z-index: 15;
+      display: flex; flex-direction: column; align-items: flex-end; gap: 3px;
+      pointer-events: none;
+      text-shadow: 0 2px 12px rgba(0, 0, 0, 0.85);
+    }
+    .brand-row {
+      display: flex; align-items: center; gap: 9px;
+      background: rgba(10, 14, 15, 0.72);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 7px 12px;
+      backdrop-filter: blur(10px);
+    }
+    .brand-title {
+      font-family: var(--mono);
+      font-size: 16px; font-weight: 800; letter-spacing: 0.14em;
+      color: var(--green);
+      line-height: 1;
+    }
+    .brand-sub {
+      font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase;
+      color: var(--amber); font-weight: 700;
+    }
+    .brand-tag {
+      font-family: var(--mono); font-size: 10px; color: var(--muted);
+      letter-spacing: 0.04em;
+    }
+    .status-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 3px 8px; border-radius: 999px;
+      background: rgba(10, 14, 15, 0.78);
+      border: 1px solid var(--border);
+      font-family: var(--mono); font-size: 10px; color: var(--text);
+    }
+    .dot {
+      width: 7px; height: 7px; border-radius: 50%;
+      background: #4b5c53;
+      box-shadow: 0 0 8px currentColor;
+    }
+    .dot.live { background: var(--green); color: var(--green); }
+    .dot.err { background: var(--crimson); color: var(--crimson); }
+    .dot.rgb { width: 9px; height: 9px; }
+
+    /* Loading / status toast */
+    #load-pill {
+      position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
+      z-index: 20;
+      padding: 5px 14px; border-radius: 999px;
+      background: rgba(9, 13, 14, 0.85);
+      border: 1px solid var(--border);
+      font-family: var(--mono); font-size: 11px; color: var(--muted);
+      backdrop-filter: blur(8px);
+      transition: opacity 0.4s ease;
+      pointer-events: none;
+    }
+    #load-pill.done { opacity: 0; }
+
+    /* Left Collapsible HUD Dock */
+    #hud-wrap {
+      position: fixed; top: 12px; bottom: 12px; left: 12px; z-index: 16;
+      display: flex; align-items: flex-start;
+      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    #hud-wrap.collapsed {
+      transform: translateX(-304px);
+    }
+    #hud-dock {
+      width: 298px;
+      max-height: 100%;
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(57,255,106,0.28) transparent;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px;
+      backdrop-filter: blur(14px);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255,255,255,0.06);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    #dock-toggle {
+      margin-left: 6px; margin-top: 8px;
+      width: 28px; height: 64px;
+      border: 1px solid var(--border);
+      border-radius: 0 9px 9px 0;
+      background: var(--panel);
+      color: var(--green);
+      font-family: var(--mono); font-size: 13px; font-weight: 700;
+      cursor: pointer;
+      backdrop-filter: blur(10px);
+      transition: border-color 0.15s, background 0.15s;
+    }
+    #dock-toggle:hover { border-color: var(--border-hi); background: rgba(20, 34, 27, 0.92); }
+
+    .sec {
+      background: rgba(6, 9, 10, 0.45);
+      border: 1px solid rgba(90, 125, 108, 0.22);
+      border-radius: 9px;
+      padding: 7px 8px;
+    }
+    .sec-head {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 5px;
+      font-family: var(--mono); font-size: 9px; letter-spacing: 0.1em;
+      text-transform: uppercase; color: var(--muted); font-weight: 700;
+    }
+
+    /* 12864 ST7920 LCD Bezel */
+    .lcd-bezel {
+      position: relative;
+      background: linear-gradient(145deg, #1b2220, #0c100f);
+      border: 2px solid #2b3831;
+      border-radius: 6px;
+      padding: 5px;
+      box-shadow: inset 0 2px 8px rgba(0,0,0,0.85), 0 0 18px rgba(143, 184, 52, 0.14);
+      display: flex; justify-content: center;
+    }
+    .lcd-bezel.amber {
+      box-shadow: inset 0 2px 8px rgba(0,0,0,0.85), 0 0 18px rgba(255, 174, 48, 0.18);
+    }
+    #lcd-hud {
+      width: 256px; height: 128px;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      border-radius: 2px;
+      display: block;
+      background: var(--lcd-bg);
+    }
+    .lcd-scan {
+      pointer-events: none;
+      position: absolute; inset: 5px;
+      background: repeating-linear-gradient(
+        to bottom,
+        rgba(0,0,0,0.09) 0px,
+        rgba(0,0,0,0.09) 1px,
+        transparent 1px,
+        transparent 2px
+      );
+      border-radius: 2px;
+    }
+    .tiny-btn {
+      font-family: var(--mono); font-size: 9px;
+      background: rgba(34, 48, 42, 0.7);
+      border: 1px solid rgba(90, 125, 108, 0.35);
+      color: var(--text);
+      padding: 2px 6px; border-radius: 4px; cursor: pointer;
+    }
+    .tiny-btn:hover { border-color: var(--green); color: var(--green); }
+
+    /* Interactive Rotary Encoder Knob */
+    .enc-row {
+      display: flex; align-items: center; gap: 10px;
+    }
+    #enc-knob {
+      width: 54px; height: 54px; flex-shrink: 0;
+      border-radius: 50%;
+      background:
+        radial-gradient(circle at 32% 28%, #5b6669, #242a2d 62%, #111516 100%);
+      border: 2px solid #45544d;
+      box-shadow: 0 5px 14px rgba(0,0,0,0.7), inset 0 1px 2px rgba(255,255,255,0.28);
+      position: relative;
+      cursor: grab;
+      transition: transform 0.08s ease-out, border-color 0.15s;
+    }
+    #enc-knob:hover { border-color: var(--green); }
+    #enc-knob:active { cursor: grabbing; box-shadow: 0 2px 6px rgba(0,0,0,0.8), 0 0 12px rgba(57,255,106,0.3); }
+    #enc-knob::before {
+      content: "";
+      position: absolute; inset: 4px; border-radius: 50%;
+      border: 1px dashed rgba(255,255,255,0.18);
+    }
+    #enc-knob .knob-dot {
+      position: absolute; top: 6px; left: 50%; transform: translateX(-50%);
+      width: 5px; height: 11px; border-radius: 3px;
+      background: var(--green);
+      box-shadow: 0 0 7px var(--green);
+    }
+    .enc-btns {
+      flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 5px;
+    }
+    .enc-btns .click-btn { grid-column: 1 / 3; }
+
+    /* Telemetry chips */
+    .badge-grid {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+    }
+    .chip {
+      background: rgba(18, 25, 23, 0.9);
+      border: 1px solid rgba(90, 125, 108, 0.25);
+      border-radius: 6px;
+      padding: 4px 5px;
+      display: flex; flex-direction: column; gap: 1px;
+    }
+    .chip .k { font-family: var(--mono); font-size: 8px; color: var(--muted); letter-spacing: 0.06em; }
+    .chip .v { font-family: var(--mono); font-size: 11px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .chip .v.ok { color: var(--green); }
+    .chip .v.warn { color: var(--amber); }
+    .chip .v.bad { color: var(--crimson); }
+    .chip .v.cyan { color: var(--cyan); }
+
+    /* Buttons */
+    button.btn {
+      font-family: var(--mono); font-size: 10px; font-weight: 700;
+      letter-spacing: 0.03em;
+      padding: 6px 6px;
+      border-radius: 6px;
+      border: 1px solid rgba(90, 130, 110, 0.35);
+      background: linear-gradient(180deg, #1d2825, #141c1a);
+      color: var(--text);
+      cursor: pointer;
+      transition: transform 0.06s, border-color 0.14s, background 0.14s;
+    }
+    button.btn:hover { border-color: var(--green); background: linear-gradient(180deg, #253631, #192421); }
+    button.btn:active { transform: translateY(1px); }
+    button.btn.primary {
+      background: linear-gradient(180deg, #2cd658, #199e3c);
+      border-color: #60ff88;
+      color: #06130a;
+    }
+    button.btn.primary:hover { filter: brightness(1.1); }
+    button.btn.danger {
+      background: linear-gradient(180deg, #961e2f, #65111e);
+      border-color: #ff4760;
+      color: #ffe9ed;
+    }
+    button.btn.amber {
+      background: linear-gradient(180deg, #694914, #422d0a);
+      border-color: #ffb838;
+      color: #ffe6b3;
+    }
+
+    /* D-Pad + action layout */
+    .dpad {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 4px;
+      margin-bottom: 6px;
+    }
+    .dpad .empty { visibility: hidden; }
+    .action-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+    }
+
+    /* UART Monitor */
+    #uart-tail {
+      font-family: var(--mono);
+      font-size: 9px;
+      line-height: 1.38;
+      color: #8ce4a5;
+      background: #060908;
+      border: 1px solid rgba(57, 255, 106, 0.16);
+      border-radius: 5px;
+      padding: 5px 6px;
+      height: 58px;
+      overflow: hidden;
+      white-space: pre;
+      user-select: text;
+    }
+
+    /* Bottom-center Camera Preset & Audio Bar */
+    #bottom-bar {
+      position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+      z-index: 15;
+      display: flex; align-items: center; gap: 5px;
+      background: rgba(10, 15, 16, 0.80);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 5px 10px;
+      backdrop-filter: blur(12px);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      white-space: nowrap;
+    }
+    .cam-btn {
+      font-family: var(--mono); font-size: 10px; font-weight: 700;
+      padding: 5px 10px; border-radius: 999px;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .cam-btn:hover { color: var(--text); border-color: rgba(88,130,108,0.4); }
+    .cam-btn.active {
+      color: #07140b;
+      background: var(--green);
+      border-color: var(--green);
+      box-shadow: 0 0 14px rgba(57, 255, 106, 0.45);
+    }
+    .bar-sep {
+      width: 1px; height: 18px; background: rgba(90, 125, 108, 0.35); margin: 0 3px;
+    }
+    #mute-btn.muted { color: var(--crimson); border-color: rgba(255, 60, 84, 0.4); }
+    .kbd-hint {
+      position: fixed; bottom: 52px; right: 16px; z-index: 12;
+      font-family: var(--mono); font-size: 9px; color: rgba(155, 185, 168, 0.65);
+      pointer-events: none;
+      text-align: right;
+    }
+
+    /* Fallback / error banner */
+    #err-banner {
+      display: none;
+      position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%);
+      z-index: 25;
+      background: rgba(110, 18, 28, 0.92);
+      border: 1px solid var(--crimson);
+      color: #fff; font-family: var(--mono); font-size: 11px;
+      padding: 7px 14px; border-radius: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div id="viewport"></div>
+  <div id="load-pill">Loading NecroClaw 3D CAD assembly…</div>
+  <div id="err-banner"></div>
+
+  <!-- Brand & live status top-right -->
+  <div id="brand-badge">
+    <div class="brand-row">
+      <div>
+        <div class="brand-title">NECROCLAW</div>
+        <div class="brand-sub">BY TH3D STUDIO</div>
+      </div>
+      <div class="status-pill">
+        <span class="dot rgb" id="rgb-dot"></span>
+        <span id="phase-pill">BOOT</span>
+      </div>
+    </div>
+    <div class="brand-tag">Six Dead Enders. One Undead Arcade. &nbsp;|&nbsp; <span id="conn-label">CONNECTING…</span></div>
+  </div>
+
+  <!-- Collapsible left HUD dock -->
+  <div id="hud-wrap">
+    <aside id="hud-dock">
+      <!-- 12864 ST7920 LCD -->
+      <section class="sec">
+        <div class="sec-head">
+          <span>ST7920 128×64 LCD (EXP1)</span>
+          <button class="tiny-btn" id="lcd-theme-btn" title="Toggle Green/Amber Backlight">GREEN</button>
+        </div>
+        <div class="lcd-bezel" id="lcd-bezel">
+          <canvas id="lcd-hud" width="128" height="64"></canvas>
+          <div class="lcd-scan"></div>
+        </div>
+      </section>
+
+      <!-- Rotary Encoder -->
+      <section class="sec">
+        <div class="sec-head">
+          <span>Rotary Encoder</span>
+          <span id="sfx-label">SFX: BOOT</span>
+        </div>
+        <div class="enc-row">
+          <div id="enc-knob" title="Drag, scroll wheel, or click to operate rotary encoder">
+            <div class="knob-dot"></div>
+          </div>
+          <div class="enc-btns">
+            <button class="btn" id="btn-ccw">◀ CCW (Q)</button>
+            <button class="btn" id="btn-cw">CW (E) ▶</button>
+            <button class="btn primary click-btn" id="btn-click">● CLICK KNOB (Enter)</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Telemetry badges -->
+      <section class="sec">
+        <div class="sec-head">
+          <span>Live Telemetry</span>
+          <span id="player-label">NO PLAYER</span>
+        </div>
+        <div class="badge-grid">
+          <div class="chip"><span class="k">MODE</span><span class="v ok" id="val-mode">ATTRACT</span></div>
+          <div class="chip"><span class="k">TIME</span><span class="v warn" id="val-time">--</span></div>
+          <div class="chip"><span class="k">Q / W / P</span><span class="v cyan" id="val-qwp">0/0/0</span></div>
+          <div class="chip"><span class="k">X / D</span><span class="v" id="val-xd">0 / 0</span></div>
+          <div class="chip"><span class="k">HOIST Y</span><span class="v" id="val-y">0 mm</span></div>
+          <div class="chip"><span class="k">GRIP E</span><span class="v" id="val-e">0.0 mm</span></div>
+          <div class="chip"><span class="k">SWAY</span><span class="v" id="val-sway">0.0°</span></div>
+          <div class="chip"><span class="k">DROP/MA</span><span class="v" id="val-cfg">180/450</span></div>
+          <div class="chip"><span class="k">GPIO27</span><span class="v" id="val-win">SAFE</span></div>
+        </div>
+      </section>
+
+      <!-- Operator D-Pad & Hardware Controls -->
+      <section class="sec">
+        <div class="sec-head">
+          <span>Arcade Controls</span>
+          <span id="drop-ok-badge" style="color: var(--green);">DROP READY</span>
+        </div>
+        <div class="dpad">
+          <div class="empty"></div>
+          <button class="btn" id="btn-fwd">▲ FWD</button>
+          <div class="empty"></div>
+          <button class="btn" id="btn-left">◀ LEFT</button>
+          <button class="btn primary" id="btn-drop">DROP</button>
+          <button class="btn" id="btn-right">RIGHT ▶</button>
+          <div class="empty"></div>
+          <button class="btn" id="btn-back">▼ BACK</button>
+          <div class="empty"></div>
+        </div>
+        <div class="action-grid">
+          <button class="btn" id="btn-queue">+ Queue</button>
+          <button class="btn amber" id="btn-win">Win SW (P)</button>
+          <button class="btn" id="btn-respawn">Respawn</button>
+          <button class="btn" id="btn-pwr">Pwr Cycle</button>
+          <button class="btn" id="btn-home" style="color: var(--green);">HOME</button>
+          <button class="btn danger" id="btn-estop">E-STOP</button>
+        </div>
+      </section>
+
+      <!-- Live UART Monitor -->
+      <section class="sec">
+        <div class="sec-head">
+          <span>UART Telemetry (PA9/PA10)</span>
+          <span id="mesh-stats">STL: --</span>
+        </div>
+        <div id="uart-tail">Waiting for simulator telemetry…</div>
+      </section>
+    </aside>
+    <button id="dock-toggle" title="Collapse / Expand HUD">◀</button>
+  </div>
+
+  <!-- Camera presets + Audio bar -->
+  <div id="bottom-bar">
+    <button class="cam-btn active" data-cam="1">1 Hero</button>
+    <button class="cam-btn" data-cam="2">2 Claw</button>
+    <button class="cam-btn" data-cam="3">3 LCD</button>
+    <button class="cam-btn" data-cam="4">4 Top</button>
+    <button class="cam-btn" data-cam="5">5 Bay</button>
+    <button class="cam-btn" data-cam="0">0 Reset</button>
+    <div class="bar-sep"></div>
+    <button class="cam-btn" id="mute-btn" title="Toggle WebAudio Piezo SFX">🔊 SFX</button>
+  </div>
+
+  <div class="kbd-hint">WASD/Arrows: Jog · Space: Drop · Q/E/Enter: Encoder · P: Chute SW · 1-5/0: Cam · Drag/Scroll: Orbit</div>
+
+  <script type="module">
+    import { createHudAudio } from "./web3d/hud_audio.js";
+    import { createScene3D } from "./web3d/scene3d.js";
+
+    const sceneApi = createScene3D({
+      container: document.getElementById("viewport"),
+      onStats: (loaded, total, modeLabel) => {
+        const el = document.getElementById("mesh-stats");
+        if (el) el.textContent = modeLabel === "webgl" ? `STL: ${loaded}/${total}` : "CANVAS FB";
+        const pill = document.getElementById("load-pill");
+        if (pill && (loaded >= total || modeLabel !== "webgl")) {
+          pill.textContent = modeLabel === "webgl"
+            ? `Loaded ${loaded}/${total} CAD meshes`
+            : "Offline Canvas 3D fallback active";
+          setTimeout(() => pill.classList.add("done"), 900);
+        }
+      },
+      onError: (msg) => {
+        const b = document.getElementById("err-banner");
+        if (b) { b.textContent = msg; b.style.display = "block"; }
+      },
+    });
+
+    const hud = createHudAudio({
+      onState: (st) => sceneApi.updateState(st),
+      onLcdCanvas: (canvas) => sceneApi.attachLcdCanvas(canvas),
+      onCameraPreset: (id) => {
+        sceneApi.setCameraPreset(id);
+        const norm = id === "0" ? "1" : id;
+        document.querySelectorAll(".cam-btn[data-cam]").forEach((btn) => {
+          btn.classList.toggle("active", btn.dataset.cam === norm);
+        });
+      },
+      onLcdTheme: (isAmber) => sceneApi.setLcdTheme(isAmber),
+    });
+
+    // Camera preset buttons
+    document.querySelectorAll(".cam-btn[data-cam]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.cam;
+        sceneApi.setCameraPreset(id);
+        const norm = id === "0" ? "1" : id;
+        document.querySelectorAll(".cam-btn[data-cam]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.cam === norm);
+        });
+      });
+    });
+
+    // Collapsible dock
+    const wrap = document.getElementById("hud-wrap");
+    const toggle = document.getElementById("dock-toggle");
+    toggle.addEventListener("click", () => {
+      const collapsed = wrap.classList.toggle("collapsed");
+      toggle.textContent = collapsed ? "▶" : "◀";
+    });
+
+    hud.start();
+    sceneApi.start();
+  </script>
+</body>
+</html>

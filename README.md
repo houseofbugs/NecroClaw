@@ -18,7 +18,7 @@ Born from the salvage-frame spirit of `ClaudeMachine` and engineered end-to-end 
 - **Zombie-arcade `12864` HUD (`$0` salvaged!):** Plug your dead Ender 3's stock `12864` ST7920 graphic LCD straight into `EXP1` for animated swinging-claw attract mode, live player radar + countdown bar, pixel-art win/miss alerts, piezo chiptunes, and a rotary-knob service menu.
 - **Wi-Fi Stream Appliance on ESP32:** Powered over a single 4-wire cable from the EZBoard V2's **Header `N` serial port** (`5V / GND / TX / RX`). Includes NVS captive-AP setup (`NecroClaw-Setup`), `http://necroclaw.local`, constant-time `X-API-Key` auth, WebSocket + REST JSON API for your **Streamlabs OBS plugin**, and a ready-to-drop transparent Browser Source at **`/overlay`**.
 - **Zero-blind-window win detection:** Prize chute microswitch wires straight to **ESP32 `GPIO27`** (`IRAM_ATTR` hardware interrupt with atomic debounce) and arms *before* the claw opens — catching sub-second drops reliably.
-- **Bootable Desktop Simulator:** Test the full machine, virtual prizes, REST API, and emulated `128×64` ST7920 screen + rotary knob on any PC with zero hardware!
+- **Full 3D WebGL2 / Three.js Desktop Simulator:** Boot the entire resurrected cabinet on any PC with zero hardware — rendering all **34 real binary STLs**, 15 dynamic EZNeo RGB LEDs, damped 2D pendulum claw sway, spinning hoist spool & T8 leadscrew, 3D free-falling prizes + chute paddle physics, WebAudio square-wave piezo chiptunes, and a live `128×64` ST7920 `CanvasTexture` mapped directly onto the 3D LCD bezel!
 
 ---
 
@@ -57,30 +57,38 @@ flowchart LR
 
 ## Quick Start (Try It Right Now — No Hardware Needed!)
 
-Boot the full desktop simulator — complete with the emulated **stock Ender 3 `12864` LCD**, rotary encoder knob, EZNeo RGB bar, top-down/side gantry physics, and live REST API on `http://127.0.0.1:8080`:
+Boot the GPU-accelerated **full 3D WebGL2 / Three.js desktop simulator** — rendering all **34 repaired CAD STLs**, 15 glowing EZNeo RGB LEDs, 60 Hz pendulum claw & 3D prize-drop physics, WebAudio piezo chiptunes, and the emulated **stock Ender 3 `12864` ST7920 LCD** (both mapped live onto the 3D bezel and zoomed in the collapsible left HUD dock), alongside the embedded REST API on `http://127.0.0.1:8088`:
 
 ```bash
 python -m pip install trimesh manifold3d numpy
-python software/necroclaw_sim.py
+python software/necroclaw_sim.py                  # Full 3D WebGL2 app window + 60 Hz API (:8088)
+python software/necroclaw_sim.py --port 8088      # Custom HTTP port (auto-falls back if busy)
+python software/necroclaw_sim.py --headless       # Headless 60 Hz physics + REST API server only
+python software/necroclaw_sim.py --self-test      # Smoke-test 3D manifest, STLs, sim_state & v1 API
+python software/necroclaw_sim.py --tk             # Legacy 2D Tkinter simulator fallback
 ```
 
-Keyboard shortcuts inside the simulator:
-- **`Arrow keys` / `WASD`** — Steer active player's claw
+> Or open **`http://127.0.0.1:8088/sim3d`** in any WebGL2 browser while the server is running.
+
+Keyboard, mouse & camera controls inside the 3D simulator:
+- **`Arrow keys` / `WASD`** — Steer active player's claw (`X` / `Depth`)
 - **`Space`** — Drop claw
-- **`Q` / `E`** — Turn `12864` rotary knob CCW / CW
-- **`Enter`** — Click knob (open/select NecroClaw Service Menu)
-- **`P`** — Manually trigger prize chute microswitch (`ESP32 GPIO27`)
+- **`Q` / `E`** *(or drag / scroll the HUD rotary knob)* — Turn `12864` rotary encoder CCW / CW
+- **`Enter`** *(or click knob)* — Click knob (open/navigate NecroClaw Service Menu)
+- **`P`** — Manually trigger prize chute microswitch (`ESP32 GPIO27` + 3D chute paddle swing)
+- **`1`–`5` / `0`** — Camera presets: **`1`** Hero 3/4 · **`2`** Claw Close-up · **`3`** Front `12864` LCD · **`4`** Top-Down Pit · **`5`** Under-Deck Electronics Bay · **`0`** Reset Hero
+- **Mouse drag / scroll wheel** — Smooth OrbitControls tumble, pan & zoom
 
 Run the CLI against the simulator (or your real `http://necroclaw.local`):
 
 ```bash
-python software/necroclaw_cli.py status
-python software/necroclaw_cli.py join viewer_one
-python software/necroclaw_cli.py move right --user viewer_one
-python software/necroclaw_cli.py drop --user viewer_one
+python software/necroclaw_cli.py --url http://127.0.0.1:8088 status
+python software/necroclaw_cli.py --url http://127.0.0.1:8088 join viewer_one
+python software/necroclaw_cli.py --url http://127.0.0.1:8088 move right --user viewer_one
+python software/necroclaw_cli.py --url http://127.0.0.1:8088 drop --user viewer_one
 ```
 
-Run the full automated verification suite (checks all 34 STLs, keepouts, sub-second win latching, queue security, `128×64` LCD modes, and HTTP auth):
+Run the full automated verification suite (checks all 34 STLs, keepouts, sub-second win latching, queue security, `128×64` LCD modes, HTTP auth, 3D manifest/STL streaming, 60 Hz physics state, and path-traversal guards):
 
 ```bash
 python software/test_necroclaw.py
@@ -161,7 +169,7 @@ On first boot (or if your Wi-Fi is unreachable), connect to **`NecroClaw-Setup`*
 | [`docs/STREAMLABS_API.md`](docs/STREAMLABS_API.md) | REST + WebSocket v1 JSON spec & `/overlay` guide for Streamlabs OBS |
 | [`firmware/ezboard-stm32/`](firmware/ezboard-stm32) | Custom STM32F405 firmware (TMC2209, `12864` HUD, chiptunes, EZNeo RGB) |
 | [`firmware/esp32-wifi/`](firmware/esp32-wifi) | Hardened ESP32 Wi-Fi appliance (`GPIO27` ISR, AP portal, Web UI, API) |
-| [`software/`](software) | Desktop hardware + `12864` LCD simulator, CLI client, and test suite |
+| [`software/`](software) | Full 3D WebGL2/Three.js + `12864` LCD desktop simulator, STL manifest pipeline, CLI client, and test suite |
 | [`stl/`](stl) | **34 repaired, watertight, flat-oriented STLs** (ready to slice!) |
 | [`cad/`](cad) | Fusion 360 `.f3d` + `.step`, [`fusion_fixes.py`](cad/fusion_fixes.py), and [`CAD_FIXES.md`](cad/CAD_FIXES.md) |
 | [`tools/repair_stls.py`](tools/repair_stls.py) | Deterministic Python STL repair & accessory generator |

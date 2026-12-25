@@ -1,0 +1,428 @@
+/**
+ * NecroClaw 3D Simulator — HUD Controller, 12864 ST7920 LCD Decoder & WebAudio Piezo Engine.
+ *
+ * Exports:
+ *   createHudAudio({ onState, onLcdCanvas, onCameraPreset, onLcdTheme })
+ *     -> { start(), stop(), getLcdCanvas(), setMuted(bool) }
+ */
+
+const LCD_W = 128;
+const LCD_H = 64;
+
+const LCD_THEMES = {
+  green: { bg: [143, 184, 52], fg: [14, 38, 11], cssBg: "#8fb834", cssFg: "#0e260b", label: "GREEN" },
+  amber: { bg: [232, 162, 46], fg: [34, 18, 4], cssBg: "#e8a22e", cssFg: "#221204", label: "AMBER" },
+};
+
+// Authentic piezo square-wave chiptune patterns matching STM32 buzzer.cpp cues
+const SFX_PATTERNS = {
+  BOOT:  [[392, 0.08], [523, 0.08], [659, 0.08], [784, 0.16]],
+  COIN:  [[988, 0.07], [1319, 0.14]],
+  DROP:  [[440, 0.06], [349, 0.06], [262, 0.10]],
+  CLICK: [[1240, 0.025]],
+  WIN:   [[523, 0.08], [659, 0.08], [784, 0.08], [1047, 0.12], [784, 0.07], [1047, 0.24]],
+  MISS:  [[330, 0.11], [277, 0.11], [220, 0.22]],
+  FAULT: [[180, 0.14], [0, 0.05], [140, 0.18], [0, 0.05], [180, 0.14]],
+  HOME:  [[587, 0.06], [880, 0.10]],
+  BEEP:  [[880, 0.05]],
+};
+
+function decodeBase64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+class PiezoAudio {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+    this.unlocked = false;
+  }
+
+  unlock() {
+    if (this.unlocked) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!this.ctx) this.ctx = new AC();
+      if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+      this.unlocked = true;
+    } catch {
+      // ignore if audio unavailable
+    }
+  }
+
+  setMuted(m) {
+    this.muted = Boolean(m);
+  }
+
+  play(name) {
+    if (this.muted || !this.ctx || this.ctx.state !== "running") return;
+    const key = String(name || "").toUpperCase();
+    const seq = SFX_PATTERNS[key] || SFX_PATTERNS.BEEP;
+    let t = this.ctx.currentTime + 0.005;
+    for (const [freq, dur] of seq) {
+      if (freq > 0) {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = "square";
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.05, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + dur + 0.005);
+      }
+      t += dur + 0.015;
+    }
+  }
+}
+
+export function createHudAudio({ onState, onLcdCanvas, onCameraPreset, onLcdTheme } = {}) {
+  const hudCanvas = document.getElementById("lcd-hud");
+  const hudCtx = hudCanvas ? hudCanvas.getContext("2d", { alpha: false }) : null;
+  const imgData = hudCtx ? hudCtx.createImageData(LCD_W, LCD_H) : null;
+
+  // Shared canvas passed to Three.js CanvasTexture (updated in place every frame)
+  const texCanvas = document.createElement("canvas");
+  texCanvas.width = LCD_W;
+  texCanvas.height = LCD_H;
+  const texCtx = texCanvas.getContext("2d", { alpha: false });
+
+  const audio = new PiezoAudio();
+  let themeKey = "green";
+  let lastLcdB64 = "";
+  let lastSfxSeq = null;
+  let polling = false;
+  let inFlight = false;
+  let timerId = null;
+  let demoCounter = 1;
+  let knobAngle = 0;
+  let connOk = false;
+
+  // Paint initial placeholder boot pattern on LCD so it's never blank
+  function paintPlaceholderLcd() {
+    if (!hudCtx || !imgData) return;
+    const th = LCD_THEMES[themeKey];
+    const d = imgData.data;
+    for (let i = 0; i < LCD_W * LCD_H; i++) {
+      const p = i * 4;
+      d[p] = th.bg[0];
+      d[p + 1] = th.bg[1];
+      d[p + 2] = th.bg[2];
+      d[p + 3] = 255;
+    }
+    hudCtx.putImageData(imgData, 0, 0);
+    hudCtx.fillStyle = th.cssFg;
+    hudCtx.font = "bold 11px monospace";
+    hudCtx.fillText("NECROCLAW", 26, 26);
+    hudCtx.font = "9px monospace";
+    hudCtx.fillText("TH3D STUDIO", 30, 42);
+    texCtx.drawImage(hudCanvas, 0, 0);
+  }
+
+  function decodeAndPaintLcd(b64) {
+    if (!b64 || !hudCtx || !imgData) return;
+    if (b64 === lastLcdB64) return;
+    lastLcdB64 = b64;
+    let bytes;
+    try {
+      bytes = decodeBase64ToBytes(b64);
+    } catch {
+      return;
+    }
+    if (bytes.length < 1024) return;
+    const th = LCD_THEMES[themeKey];
+    const d = imgData.data;
+    for (let y = 0; y < LCD_H; y++) {
+      const rowByteOffset = y * 16; // 128 px / 8 bits = 16 bytes/row
+      const rowPxOffset = y * LCD_W;
+      for (let bx = 0; bx < 16; bx++) {
+        const b = bytes[rowByteOffset + bx];
+        for (let bit = 0; bit < 8; bit++) {
+          const on = (b & (0x80 >> bit)) !== 0;
+          const p = (rowPxOffset + bx * 8 + bit) * 4;
+          const c = on ? th.fg : th.bg;
+          d[p] = c[0];
+          d[p + 1] = c[1];
+          d[p + 2] = c[2];
+          d[p + 3] = 255;
+        }
+      }
+    }
+    hudCtx.putImageData(imgData, 0, 0);
+    texCtx.drawImage(hudCanvas, 0, 0);
+  }
+
+  function setText(id, text) {
+    const el = document.getElementById(id);
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+
+  function updateDom(st) {
+    setText("conn-label", "LIVE 60HZ");
+    setText("phase-pill", st.phase && st.phase !== "IDLE" ? st.phase : (st.mode || "ATTRACT"));
+    setText("val-mode", st.hud_mode || st.mode || "ATTRACT");
+    setText("val-time", st.time_left > 0 ? `${st.time_left}s` : "--");
+    const qLen = Array.isArray(st.queue) ? st.queue.length : 0;
+    setText("val-qwp", `${qLen}/${st.wins ?? 0}/${st.plays ?? 0}`);
+    setText("val-xd", `${Math.round(st.x ?? 0)} / ${Math.round(st.d ?? 0)}`);
+    setText("val-y", `${Math.round(st.y ?? 0)} mm`);
+    setText("val-e", `${Number(st.e ?? 0).toFixed(1)} mm`);
+    const sway = Math.max(Math.abs(st.swing_x ?? 0), Math.abs(st.swing_d ?? 0));
+    setText("val-sway", `${sway.toFixed(1)}°`);
+    setText("val-cfg", `${Math.round(st.drop_mm ?? 180)}/${st.grip_ma ?? 450}`);
+    setText("player-label", st.player ? `P: ${st.player}` : (st.last_winner ? `LAST: ${st.last_winner}` : "NO PLAYER"));
+    setText("sfx-label", `SFX: ${st.muted ? "MUTED" : (st.sfx_name || "IDLE")}`);
+
+    const winEl = document.getElementById("val-win");
+    if (winEl) {
+      winEl.textContent = st.win_armed ? "ARMED" : "SAFE";
+      winEl.className = "v " + (st.win_armed ? "ok" : "");
+    }
+
+    const modeEl = document.getElementById("val-mode");
+    if (modeEl) {
+      const m = st.hud_mode || st.mode || "";
+      modeEl.className = "v " + (m === "WIN" || m === "PLAY" || m === "ATTRACT" ? "ok" : (m === "FAULT" || m === "MISS" ? "bad" : "warn"));
+    }
+
+    const dropOk = document.getElementById("drop-ok-badge");
+    if (dropOk) {
+      dropOk.textContent = st.can_drop ? "DROP READY" : "CHUTE/BUSY";
+      dropOk.style.color = st.can_drop ? "var(--green)" : "var(--amber)";
+    }
+
+    const rgbDot = document.getElementById("rgb-dot");
+    if (rgbDot && st.rgb_color) {
+      rgbDot.style.background = st.rgb_color;
+      rgbDot.style.color = st.rgb_color;
+    }
+
+    if (Array.isArray(st.uart_tail)) {
+      const uartEl = document.getElementById("uart-tail");
+      if (uartEl) {
+        const tail = st.uart_tail.slice(-4).join("\n");
+        if (uartEl.textContent !== tail) uartEl.textContent = tail;
+      }
+    }
+
+    if (st.lcd_b64) {
+      decodeAndPaintLcd(st.lcd_b64);
+    }
+
+    if (typeof st.sfx_seq === "number") {
+      if (lastSfxSeq === null) {
+        lastSfxSeq = st.sfx_seq;
+      } else if (st.sfx_seq > lastSfxSeq) {
+        lastSfxSeq = st.sfx_seq;
+        if (!st.muted) audio.play(st.sfx_name);
+      }
+    }
+  }
+
+  async function postJson(url, payload = {}) {
+    audio.unlock();
+    try {
+      await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      // swallow transient offline glitches
+    }
+  }
+
+  function simInput(action, extra = {}) {
+    return postJson("/api/v1/sim_input", { action, ...extra });
+  }
+
+  function rotateKnobVisual(delta) {
+    knobAngle += delta * 24;
+    const knob = document.getElementById("enc-knob");
+    if (knob) knob.style.transform = `rotate(${knobAngle}deg)`;
+  }
+
+  function turnEncoder(delta) {
+    rotateKnobVisual(delta);
+    simInput("enc_turn", { delta, steps: delta });
+  }
+
+  function clickEncoder() {
+    simInput("enc_click");
+  }
+
+  function jog(dir) {
+    simInput("move", { dir });
+  }
+
+  function drop() {
+    simInput("drop");
+  }
+
+  function addDemoPlayer() {
+    const user = `viewer${demoCounter++}`;
+    simInput("queue_join", { user });
+  }
+
+  function setMute(muted) {
+    audio.setMuted(muted);
+    const btn = document.getElementById("mute-btn");
+    if (btn) {
+      btn.classList.toggle("muted", muted);
+      btn.textContent = muted ? "🔇 MUTED" : "🔊 SFX";
+    }
+    simInput("mute", { muted });
+  }
+
+  function toggleTheme() {
+    themeKey = themeKey === "green" ? "amber" : "green";
+    const th = LCD_THEMES[themeKey];
+    const btn = document.getElementById("lcd-theme-btn");
+    const bezel = document.getElementById("lcd-bezel");
+    if (btn) btn.textContent = th.label;
+    if (bezel) bezel.classList.toggle("amber", themeKey === "amber");
+    const prev = lastLcdB64;
+    lastLcdB64 = "";
+    if (prev) decodeAndPaintLcd(prev);
+    else paintPlaceholderLcd();
+    if (onLcdTheme) onLcdTheme(themeKey === "amber");
+  }
+
+  function bindUi() {
+    const unlockOnce = () => audio.unlock();
+    window.addEventListener("pointerdown", unlockOnce, { passive: true });
+    window.addEventListener("keydown", unlockOnce, { passive: true });
+
+    const on = (id, fn) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("click", fn);
+    };
+
+    on("btn-ccw", () => turnEncoder(-1));
+    on("btn-cw", () => turnEncoder(1));
+    on("btn-click", () => clickEncoder());
+    on("btn-fwd", () => jog("forward"));
+    on("btn-back", () => jog("back"));
+    on("btn-left", () => jog("left"));
+    on("btn-right", () => jog("right"));
+    on("btn-drop", () => drop());
+    on("btn-queue", () => addDemoPlayer());
+    on("btn-win", () => simInput("win_switch"));
+    on("btn-respawn", () => simInput("respawn"));
+    on("btn-pwr", () => simInput("power_cycle"));
+    on("btn-home", () => simInput("home"));
+    on("btn-estop", () => simInput("estop"));
+    on("lcd-theme-btn", () => toggleTheme());
+    on("mute-btn", () => setMute(!audio.muted));
+
+    // Interactive rotary encoder drag & wheel
+    const knob = document.getElementById("enc-knob");
+    if (knob) {
+      let dragging = false;
+      let startY = 0;
+      let accum = 0;
+      let moved = false;
+
+      knob.addEventListener("pointerdown", (e) => {
+        audio.unlock();
+        dragging = true;
+        moved = false;
+        startY = e.clientY;
+        accum = 0;
+        knob.setPointerCapture(e.pointerId);
+      });
+      knob.addEventListener("pointermove", (e) => {
+        if (!dragging) return;
+        const dy = startY - e.clientY;
+        startY = e.clientY;
+        accum += dy;
+        while (Math.abs(accum) >= 14) {
+          const step = accum > 0 ? 1 : -1;
+          accum -= step * 14;
+          moved = true;
+          turnEncoder(step);
+        }
+      });
+      const endDrag = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        try { knob.releasePointerCapture(e.pointerId); } catch {}
+        if (!moved) clickEncoder();
+      };
+      knob.addEventListener("pointerup", endDrag);
+      knob.addEventListener("pointercancel", endDrag);
+      knob.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        audio.unlock();
+        turnEncoder(e.deltaY < 0 ? 1 : -1);
+      }, { passive: false });
+    }
+
+    // Keyboard shortcuts
+    window.addEventListener("keydown", (e) => {
+      if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+      const k = e.key.toLowerCase();
+      if (k === "arrowleft" || k === "a") { e.preventDefault(); jog("left"); }
+      else if (k === "arrowright" || k === "d") { e.preventDefault(); jog("right"); }
+      else if (k === "arrowup" || k === "w") { e.preventDefault(); jog("forward"); }
+      else if (k === "arrowdown" || k === "s") { e.preventDefault(); jog("back"); }
+      else if (k === " ") { e.preventDefault(); drop(); }
+      else if (k === "q") { turnEncoder(-1); }
+      else if (k === "e") { turnEncoder(1); }
+      else if (k === "enter") { e.preventDefault(); clickEncoder(); }
+      else if (k === "p") { simInput("win_switch"); }
+      else if (["1", "2", "3", "4", "5", "0"].includes(k)) {
+        if (onCameraPreset) onCameraPreset(k);
+      }
+    });
+  }
+
+  async function pollOnce() {
+    if (!polling || inFlight) return;
+    inFlight = true;
+    try {
+      const res = await fetch("/api/v1/sim_state", { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const st = await res.json();
+      if (!connOk) {
+        connOk = true;
+      }
+      updateDom(st);
+      if (onState) onState(st);
+    } catch {
+      connOk = false;
+      setText("conn-label", "OFFLINE");
+    } finally {
+      inFlight = false;
+    }
+  }
+
+  paintPlaceholderLcd();
+  if (onLcdCanvas) onLcdCanvas(texCanvas);
+  bindUi();
+
+  return {
+    start() {
+      if (polling) return;
+      polling = true;
+      pollOnce();
+      timerId = window.setInterval(pollOnce, 33); // ~30 Hz non-overlapping poll
+    },
+    stop() {
+      polling = false;
+      if (timerId !== null) {
+        clearInterval(timerId);
+        timerId = null;
+      }
+    },
+    getLcdCanvas() {
+      return texCanvas;
+    },
+    setMuted: setMute,
+  };
+}
