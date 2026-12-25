@@ -269,8 +269,11 @@ def test_sim3d_endpoints_and_physics() -> None:
             assert key in st, f"sim_state missing required key: {key}"
         lcd_raw = base64.b64decode(st["lcd_b64"])
         assert len(lcd_raw) == 1024, f"lcd_b64 decoded to {len(lcd_raw)} bytes (expected 1024)"
-        assert -10.0 <= st["swing_x"] <= 10.0 and -10.0 <= st["swing_d"] <= 10.0
+        assert -nm.SWING_CLAMP_DEG <= st["swing_x"] <= nm.SWING_CLAMP_DEG
+        assert -nm.SWING_CLAMP_DEG <= st["swing_d"] <= nm.SWING_CLAMP_DEG
         assert abs(st["swing_x"]) > 0.0 or abs(st["swing_d"]) > 0.0, "Expected non-zero pendulum sway on carriage move"
+        for new_key in ("claw_y", "belt_slack", "grip_stage", "arcade_mode"):
+            assert new_key in st, f"sim_state missing required key: {new_key}"
         assert isinstance(st["prizes"], list) and len(st["prizes"]) > 0
         assert {"id", "x", "d", "z", "r", "color", "held", "won", "falling", "kind"} <= set(st["prizes"][0].keys())
 
@@ -426,7 +429,7 @@ def test_step_registration_and_kinematics() -> None:
         assert abs(st["pulley_d_rad"] - (m.d / 6.3661977)) < 1e-2
         assert abs(st["wheel_x_rad"] - (m.x / 10.5)) < 1e-2
         assert abs(st["wheel_d_rad"] - (m.d / 10.5)) < 1e-2
-        assert abs(st["screw_rad"] - ((m.e / 8.0) * 2.0 * math.pi)) < 1e-2
+        assert abs(st["screw_rad"] - ((m.e / 2.0) * 2.0 * math.pi)) < 1e-2
 
         # Continuous jog_vel auto-starts PLAY and produces non-zero velocity/sway
         body_jv = json.dumps({"action": "jog_vel", "vx": 1.0, "vd": 0.5, "auto_start": True}).encode("utf-8")
@@ -506,15 +509,21 @@ def test_vkb_flight_stick_trigger_and_analog_motion() -> None:
 
 
 def test_physical_claw_pinch_pile_and_slip() -> None:
-    # 1. Organic 16-prize pre-settled 3D pile (no overlapping spheres)
+    # 1. Organic 16-prize pre-settled 3D compound-shape pile (no overlapping sub-spheres)
     m_pile = nm.NecroClawMachine(seed=42)
     assert len(m_pile.prizes) == 16, f"Expected 16 pile prizes, got {len(m_pile.prizes)}"
     for i in range(len(m_pile.prizes)):
         p1 = m_pile.prizes[i]
+        s1_list = nm._prize_world_spheres(p1)
         for j in range(i + 1, len(m_pile.prizes)):
             p2 = m_pile.prizes[j]
-            d3 = math.sqrt((p2.x - p1.x) ** 2 + (p2.d - p1.d) ** 2 + (p2.z - p1.z) ** 2)
-            assert d3 >= (p1.radius + p2.radius - 1.5), f"Overlapping pile prizes {p1.pid}/{p2.pid}: dist={d3:.2f}"
+            s2_list = nm._prize_world_spheres(p2)
+            for s1 in s1_list:
+                for s2 in s2_list:
+                    d3 = math.sqrt((s2[0] - s1[0]) ** 2 + (s2[1] - s1[1]) ** 2 + (s2[2] - s1[2]) ** 2)
+                    assert d3 >= (s1[3] + s2[3] - 1.5), (
+                        f"Overlapping compound pile prizes {p1.pid}({p1.kind})/{p2.pid}({p2.kind}): dist={d3:.2f}"
+                    )
 
     # 2. Centered grab: StallGuard stalls e flush on prize surface, lifts > 200mm, wins mid-release!
     m_win = nm.NecroClawMachine(grip_ma=450)
@@ -560,6 +569,212 @@ def test_physical_claw_pinch_pile_and_slip() -> None:
     print("[PASS] 240Hz physical claw-finger contact, StallGuard stall, 3D pile & edge-graze miss verified")
 
 
+def test_deep_plunge_slack_t8x2_compound_and_arcade_grip() -> None:
+    import sim3d_assets
+
+    # 1. Constants & manifest synchronization (Y_MAX=220, E_MAX=8.8, T8x2 lead=2.0, SWING=18.0)
+    assert nm.Y_MAX_MM == 220.0
+    assert nm.E_MAX_MM == 8.8
+    assert nm.LEADSCREW_LEAD_MM == 2.0
+    assert nm.SWING_CLAMP_DEG == 18.0
+    manifest = sim3d_assets.get_manifest_dict()
+    assert manifest["coordinate_system"]["travel_mm"]["y"] == [0.0, 220.0]
+    assert manifest["coordinate_system"]["travel_mm"]["e"] == [0.0, 8.8]
+    assert manifest["hardware_kinematics"]["t8_leadscrew"]["lead_mm"] == 2.0
+    assert manifest["coordinate_system"]["claw_world"]["leadscrew_lead_mm"] == 2.0
+    assert manifest["step_reference"]["claw_linkage"]["e_max_mm"] == 8.8
+
+    # 2. Bare-deck deep plunge: claw_y >= 198 mm, belt_slack > 0, ZERO finger/hub clipping below Z=64.0
+    m_deck = nm.NecroClawMachine(seed=42)
+    assert m_deck.drop_mm == 216.0
+    assert m_deck.arcade_hold_drop is True
+    m_deck.prizes = []
+    m_deck.x = m_deck.tx = 180.0
+    m_deck.d = m_deck.td = 165.0
+    m_deck.game_mode = "PLAY"
+    m_deck.player = "deck_tester"
+    m_deck.turn_deadline = m_deck.sim_time + 45.0
+    ok, err = m_deck.drop_active("deck_tester")
+    assert ok, err
+    max_claw_y = 0.0
+    max_slack = 0.0
+    min_capsule_z = 999.0
+    for _ in range(320):
+        m_deck.step_sim(0.05)
+        assert m_deck.claw_y <= m_deck.y + 1e-6
+        max_claw_y = max(max_claw_y, m_deck.claw_y)
+        max_slack = max(max_slack, m_deck.belt_slack_mm)
+        hub_w, caps = m_deck._build_claw_capsules_world()
+        assert len(caps) == 15, f"Expected 3x5=15 slender capsules, got {len(caps)}"
+        min_capsule_z = min(min_capsule_z, hub_w[2] - nm.CLAW_HUB_RADIUS)
+        for _fi, a_pt, b_pt, r_seg in caps:
+            min_capsule_z = min(min_capsule_z, a_pt[2] - r_seg, b_pt[2] - r_seg)
+    assert 198.0 <= max_claw_y <= 202.0, f"Expected bare-deck claw_y in [198, 202], got {max_claw_y:.2f}"
+    assert max_slack >= 13.5, f"Expected flexible belt_slack >= 13.5 mm on deck contact, got {max_slack:.2f}"
+    assert min_capsule_z >= nm.DECK_TOP_Z - 0.05, f"Finger/hub clipped below deck Z=64.0: minZ={min_capsule_z:.3f}"
+
+    # Verify estop preserves claw_y and home_all resets claw_y & belt_slack
+    m_deck.y = m_deck.ty = 150.0
+    m_deck.claw_y = 140.0
+    m_deck.belt_slack_mm = 10.0
+    m_deck.emergency_stop()
+    assert abs(m_deck.claw_y - 140.0) < 1e-6 and m_deck._claw_vy == 0.0 and abs(m_deck.belt_slack_mm - 10.0) < 1e-6
+    m_deck.home_all()
+    assert m_deck.claw_y == 0.0 and m_deck._claw_vy == 0.0 and m_deck.belt_slack_mm == 0.0
+
+    # 3. Pile landing produces belt_slack > 0 and T8x2 screw_rad == (e / 2.0) * 2*pi
+    m_pile = nm.NecroClawMachine(seed=42)
+    target_pr = max(m_pile.prizes, key=lambda p: p.z)
+    m_pile.x = m_pile.tx = target_pr.x
+    m_pile.d = m_pile.td = target_pr.d
+    m_pile.game_mode = "PLAY"
+    m_pile.player = "pile_tester"
+    m_pile.turn_deadline = m_pile.sim_time + 45.0
+    ok, err = m_pile.drop_active("pile_tester")
+    assert ok, err
+    pile_max_slack = 0.0
+    checked_t8x2 = False
+    for _ in range(200):
+        m_pile.step_sim(0.05)
+        pile_max_slack = max(pile_max_slack, m_pile.belt_slack_mm)
+        if m_pile.e > 1.0:
+            expected_rad = (m_pile.e / 2.0) * (2.0 * math.pi)
+            assert abs(m_pile.screw_rad - expected_rad) < 1e-4, f"T8x2 screw_rad mismatch: {m_pile.screw_rad} vs {expected_rad}"
+            checked_t8x2 = True
+    assert pile_max_slack > 1.0, f"Expected belt_slack > 1.0 mm on prize pile landing, got {pile_max_slack:.2f}"
+    assert checked_t8x2, "Expected T8x2 leadscrew rotation check during grip"
+
+    # 4. Compound local multi-sphere 3D prize shapes & rotation matrix transform
+    for kind in nm.HERO_PRIZE_KINDS:
+        spec = nm.get_prize_shape_spec(kind)
+        assert spec["mass"] > 0.0 and spec["mu"] > 0.0 and len(spec["spheres"]) >= 1
+        if kind != "gachapon":
+            assert len(spec["spheres"]) >= 4, f"Expected compound multi-sphere collider for {kind}"
+            p_a = nm.Prize(pid=1, x=180.0, d=165.0, radius=16.0, rx=0.0, ry=0.0, rz=0.0, kind=kind)
+            p_b = nm.Prize(pid=1, x=180.0, d=165.0, radius=16.0, rx=0.7, ry=0.5, rz=1.1, kind=kind)
+            sa = nm._prize_world_spheres(p_a)
+            sb = nm._prize_world_spheres(p_b)
+            assert any(abs(a[0] - b[0]) > 0.5 or abs(a[2] - b[2]) > 0.5 for a, b in zip(sa, sb)), (
+                f"Expected orientation transform to rotate compound sub-spheres for {kind}"
+            )
+
+    # 5. Centered 3-finger grab WIN under arcade_hold_drop=True + Stage 1 PEAK -> Stage 2 HOLD telemetry
+    m_arc_win = nm.NecroClawMachine(grip_ma=450, arcade_hold_drop=True)
+    m_arc_win.prizes = [nm.Prize(pid=1, x=180.0, d=165.0, radius=18.0, kind="gachapon")]
+    m_arc_win.x = m_arc_win.tx = 180.0
+    m_arc_win.d = m_arc_win.td = 165.0
+    m_arc_win.game_mode = "PLAY"
+    m_arc_win.player = "ace"
+    m_arc_win.turn_deadline = m_arc_win.sim_time + 45.0
+    m_arc_win.drop_active("ace")
+    stages_seen: set[str] = set()
+    for _ in range(420):
+        m_arc_win.step_sim(0.05)
+        st = m_arc_win.sim_state_dict()
+        stages_seen.add(st["grip_stage"])
+        assert st["arcade_mode"] is True
+        if m_arc_win.game_mode == "WIN":
+            break
+    assert m_arc_win.game_mode == "WIN", f"Centered 3-finger grab must WIN in ARCADE mode, got {m_arc_win.game_mode}"
+    assert {"PEAK", "HOLD", "OPEN"} <= stages_seen, f"Expected PEAK/HOLD/OPEN grip stages, saw {stages_seen}"
+    assert any("HOLD_DROP" in line for line in m_arc_win.uart_log), "Expected UART HOLD_DROP log on Stage 2 transition"
+
+    # 6. Off-center sloppy grab: ARCADE mid-air slip with T8x2 e micro-backdrive vs HONEST WIN
+    m_arc_slip = nm.NecroClawMachine(grip_ma=450, arcade_hold_drop=True)
+    m_arc_slip.prizes = [nm.Prize(pid=1, x=189.0, d=165.0, radius=18.0, kind="gachapon")]
+    m_arc_slip.x = m_arc_slip.tx = 180.0
+    m_arc_slip.d = m_arc_slip.td = 165.0
+    m_arc_slip.game_mode = "PLAY"
+    m_arc_slip.player = "sloppy"
+    m_arc_slip.turn_deadline = m_arc_slip.sim_time + 45.0
+    m_arc_slip.drop_active("sloppy")
+    max_z_slip = 0.0
+    e_at_hold = None
+    min_e_hold = 99.0
+    sr_at_hold = None
+    min_sr_hold = 999.0
+    for _ in range(420):
+        m_arc_slip.step_sim(0.05)
+        max_z_slip = max(max_z_slip, m_arc_slip.prizes[0].z)
+        if m_arc_slip.grip_stage == "HOLD":
+            if e_at_hold is None:
+                e_at_hold = m_arc_slip.e
+                sr_at_hold = m_arc_slip.screw_rad
+            min_e_hold = min(min_e_hold, m_arc_slip.e)
+            min_sr_hold = min(min_sr_hold, m_arc_slip.screw_rad)
+        if m_arc_slip.game_mode in ("WIN", "MISS"):
+            break
+    assert max_z_slip > 150.0, f"Expected off-center grab to lift mid-air before arcade slip, got maxZ={max_z_slip:.1f}"
+    assert e_at_hold is not None and (e_at_hold - min_e_hold) > 0.5, (
+        f"Expected T8x2 e micro-backdrive > 0.5 mm during ARCADE HOLD, got {e_at_hold} -> {min_e_hold}"
+    )
+    assert sr_at_hold is not None and (sr_at_hold - min_sr_hold) > 1.5, (
+        f"Expected T8x2 screw_rad backward spin during ARCADE HOLD, got {sr_at_hold:.2f} -> {min_sr_hold:.2f}"
+    )
+    assert m_arc_slip.game_mode == "MISS", f"Expected off-center ARCADE grab to slip & MISS, got {m_arc_slip.game_mode}"
+
+    # Same off-center grab in HONEST mode (arcade_hold_drop=False) holds and WINS!
+    m_honest = nm.NecroClawMachine(grip_ma=450, arcade_hold_drop=False)
+    m_honest.prizes = [nm.Prize(pid=1, x=189.0, d=165.0, radius=18.0, kind="gachapon")]
+    m_honest.x = m_honest.tx = 180.0
+    m_honest.d = m_honest.td = 165.0
+    m_honest.game_mode = "PLAY"
+    m_honest.player = "honest"
+    m_honest.turn_deadline = m_honest.sim_time + 45.0
+    m_honest.drop_active("honest")
+    for _ in range(420):
+        m_honest.step_sim(0.05)
+        if m_honest.game_mode in ("WIN", "MISS"):
+            break
+    assert m_honest.game_mode == "WIN", f"Expected same off-center grab to WIN in HONEST mode, got {m_honest.game_mode}"
+
+    # 7. LCD GRIP MODE rotary menu toggle & /api/v1/sim_input action=="grip_mode"
+    m_lcd = nm.NecroClawMachine()
+    assert m_lcd.arcade_hold_drop is True
+    assert "GRIP MODE" in nm.MENU_ITEMS
+    grip_mode_idx = nm.MENU_ITEMS.index("GRIP MODE")
+    m_lcd.encoder_click()
+    assert m_lcd.hud_mode == "MENU"
+    for _ in range(grip_mode_idx):
+        m_lcd.encoder_turn(1)
+    assert m_lcd.menu_idx == grip_mode_idx
+    fb_arcade = bytes(m_lcd.render_lcd().buf)
+    m_lcd.encoder_click()  # toggles GRIP: ARCADE -> GRIP: HONEST
+    assert m_lcd.arcade_hold_drop is False
+    fb_honest = bytes(m_lcd.render_lcd().buf)
+    assert fb_arcade != fb_honest, "Expected 128x64 LCD framebuffer to update between GRIP: ARCADE and GRIP: HONEST"
+    m_lcd.encoder_click()  # toggles back to ARCADE
+    assert m_lcd.arcade_hold_drop is True
+
+    srv = nm.start_api_server(m_lcd, port=0)
+    port = srv.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    try:
+        def post_sim(payload: dict) -> dict:
+            req = urllib.request.Request(
+                f"{base}/api/v1/sim_input",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3) as r:
+                assert r.status == 200
+                return json.loads(r.read().decode("utf-8"))
+
+        r1 = post_sim({"action": "grip_mode"})
+        assert r1["ok"] is True and r1["arcade_mode"] is False and m_lcd.arcade_hold_drop is False
+        r2 = post_sim({"action": "grip_mode", "arcade": True})
+        assert r2["ok"] is True and r2["arcade_mode"] is True and m_lcd.arcade_hold_drop is True
+        with urllib.request.urlopen(f"{base}/api/v1/sim_state", timeout=3) as r:
+            st_api = json.loads(r.read().decode("utf-8"))
+        assert st_api["arcade_mode"] is True and "claw_y" in st_api and "belt_slack" in st_api and "grip_stage" in st_api
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    print("[PASS] Deep plunge (claw_y>=198mm zero clip), belt slack, T8x2, compound prizes, arcade slip & LCD GRIP MODE verified")
+
+
 def main() -> int:
     test_stls()
     test_keepout_geometry()
@@ -571,6 +786,7 @@ def main() -> int:
     test_step_registration_and_kinematics()
     test_vkb_flight_stick_trigger_and_analog_motion()
     test_physical_claw_pinch_pile_and_slip()
+    test_deep_plunge_slack_t8x2_compound_and_arcade_grip()
     print("\nALL NECROCLAW VERIFICATION CHECKS PASSED!")
     return 0
 

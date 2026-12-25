@@ -201,36 +201,226 @@ function buildBrushedAluTextures(THREE, maxAniso) {
   };
 }
 
-/** 2 mm pitch moulded GT2 neoprene tooth ridges + fiberglass weave (UV-scrollable). */
+/**
+ * Authentic Gates-spec 6mm GT2 toothed belt PBR texture set (1024x256, 64.0 mm U-repeat,
+ * 32 teeth @ 2.0 mm pitch) with 3 crisp UV V-bands:
+ *   - V in [0.00..0.48]: tan/copper woven nylon 2 mm GT2 teeth (#9e6e3e crests / #2a1e14 valleys)
+ *   - V in [0.48..0.56]: cut neoprene sidewall edge with braided fiberglass tension cords (#dfbe84)
+ *   - V in [0.56..1.00]: satin-matte black neoprene outer back (#1b1e23) with crisp white/amber
+ *     Gates-style markings ("GATES GT2 • 6MM", ">>>", timing ticks)
+ */
 function buildGt2BeltTextures(THREE, maxAniso) {
-  const w = 512;
-  const h = 128;
+  const w = 1024;
+  const h = 256;
   const rng = mulberry32(0x47543242);
   const heights = new Float32Array(w * h);
   const bump = new Float32Array(w * h);
+  const rough = new Float32Array(w * h);
 
-  const teeth = 16; // 16 GT2 teeth per tile along U (X)
+  const albedo = createCanvas(w, h);
+  const ctx = albedo.getContext("2d");
+  const imgData = ctx.createImageData(w, h);
+  const px = imgData.data;
+
+  const teeth = 32; // 32 GT2 teeth @ 2.0 mm pitch = 64.0 mm per U tile
+
+  // Note on UV V orientation in Three.js:
+  //   - DataTexture (normal/bump/roughness) has flipY=false -> row y maps to V = (y + 0.5) / h
+  //   - CanvasTexture (albedo) has flipY=true -> canvas row cy = h - 1 - y maps to the exact same V!
   for (let y = 0; y < h; y++) {
-    const v = y / h;
-    // Slight molded sidewall lip fade at extreme edges
-    const edgeBevel = smoothstep(0.0, 0.06, v) * smoothstep(1.0, 0.94, v);
-    const weaveY = Math.sin(v * Math.PI * 2 * 18) * 0.04;
-    for (let x = 0; x < w; x++) {
-      const phase = ((x / w) * teeth) % 1.0;
-      // Rounded trapezoidal GT2 tooth profile
-      const dist = Math.abs(phase - 0.5);
-      const tooth = smoothstep(0.31, 0.13, dist);
-      const weaveX = Math.sin((x / w) * Math.PI * 2 * 48 + y * 0.15) * 0.03;
-      const rubberGrain = (rng() - 0.5) * 0.05;
-      const hVal = clamp((0.12 + tooth * 0.80) * edgeBevel + weaveX + weaveY + rubberGrain, 0, 1);
-      const idx = y * w + x;
-      heights[idx] = hVal;
-      bump[idx] = hVal;
+    const v = (y + 0.5) / h;
+    const cy = h - 1 - y;
+
+    if (v < 0.48) {
+      // --- Band 1: Inner Toothed Face (tan/copper woven nylon facing) ---
+      const bandT = v / 0.48;
+      // Softly neutralize height within 2px of band borders to prevent normal seam bleed
+      const borderFade = smoothstep(0.0, 0.03, bandT) * smoothstep(1.0, 0.97, bandT);
+      const weaveY = Math.sin(bandT * Math.PI * 2 * 26);
+
+      for (let x = 0; x < w; x++) {
+        const u = (x + 0.5) / w;
+        const phase = (u * teeth) % 1.0;
+        const dist = Math.abs(phase - 0.5);
+        // Rounded trapezoidal GT2 tooth profile (0 = valley, 1 = crest)
+        const tooth = smoothstep(0.32, 0.14, dist);
+        const crown = smoothstep(0.18, 0.0, dist);
+        const weaveX = Math.sin(u * Math.PI * 2 * 160 + bandT * 10.0);
+        const fabricWeave = weaveX * weaveY * 0.5 + Math.sin(u * Math.PI * 2 * 96) * 0.25;
+        const grain = (rng() - 0.5) * 0.04;
+
+        // #2a1e14 (42, 30, 20) valleys -> #9e6e3e (158, 110, 62) crests + warm woven highlights
+        const r = clamp(Math.round(42 + tooth * 116 + crown * 14 + fabricWeave * 10 + grain * 24), 18, 210);
+        const g = clamp(Math.round(30 + tooth * 80 + crown * 10 + fabricWeave * 8 + grain * 18), 14, 165);
+        const b = clamp(Math.round(20 + tooth * 42 + crown * 6 + fabricWeave * 5 + grain * 12), 10, 110);
+
+        const cIdx = (cy * w + x) * 4;
+        px[cIdx] = r;
+        px[cIdx + 1] = g;
+        px[cIdx + 2] = b;
+        px[cIdx + 3] = 255;
+
+        const dIdx = y * w + x;
+        const hVal = clamp(0.10 + (tooth * 0.80 + fabricWeave * 0.035) * borderFade + grain * 0.35, 0, 1);
+        heights[dIdx] = hVal;
+        bump[dIdx] = hVal;
+        rough[dIdx] = clamp(0.88 - tooth * 0.20 - crown * 0.04 + grain * 0.25, 0.58, 0.94);
+      }
+    } else if (v < 0.56) {
+      // --- Band 2: Cut Neoprene Sidewall Edge + Braided Fiberglass/Aramid Tension Cords ---
+      const bandT = (v - 0.48) / 0.08; // 0 = near teeth, 1 = near outer back
+      // Two crisp tight parallel braided tension cord strands centered at bandT ~ 0.46 and 0.64
+      const cord1 = Math.exp(-Math.pow((bandT - 0.44) / 0.11, 2));
+      const cord2 = Math.exp(-Math.pow((bandT - 0.64) / 0.10, 2));
+      const cordBand = clamp(cord1 + cord2 * 0.85, 0, 1);
+
+      for (let x = 0; x < w; x++) {
+        const u = (x + 0.5) / w;
+        // Braided tension cord dashes every ~1.0 mm with slight twist stagger between strands
+        const dash1 = smoothstep(0.15, 0.65, Math.sin(u * Math.PI * 2 * 64 + bandT * 4.5) * 0.5 + 0.5);
+        const dash2 = smoothstep(0.18, 0.68, Math.sin(u * Math.PI * 2 * 64 + Math.PI + bandT * 4.5) * 0.5 + 0.5);
+        const cordMask = clamp(cord1 * (0.42 + 0.58 * dash1) + cord2 * 0.85 * (0.38 + 0.62 * dash2), 0, 1);
+
+        // Subtle dark rubber tooth-root scallops along bottom edge of sidewall
+        const toothPhase = (u * teeth) % 1.0;
+        const toothEdge = smoothstep(0.30, 0.16, Math.abs(toothPhase - 0.5));
+        const lowerTint = bandT < 0.22 ? (1.0 - bandT / 0.22) * toothEdge * 0.35 : 0.0;
+        const grain = (rng() - 0.5) * 0.05;
+
+        // Cut neoprene #1a1d22 (26, 29, 34) -> braided fiberglass/aramid #dfbe84 (223, 190, 132)
+        const baseR = 26 + lowerTint * 52;
+        const baseG = 29 + lowerTint * 34;
+        const baseB = 34 + lowerTint * 16;
+        const r = clamp(Math.round(baseR + (223 - baseR) * cordMask + grain * 18), 16, 240);
+        const g = clamp(Math.round(baseG + (190 - baseG) * cordMask + grain * 16), 18, 212);
+        const b = clamp(Math.round(baseB + (132 - baseB) * cordMask + grain * 14), 20, 160);
+
+        const cIdx = (cy * w + x) * 4;
+        px[cIdx] = r;
+        px[cIdx + 1] = g;
+        px[cIdx + 2] = b;
+        px[cIdx + 3] = 255;
+
+        const dIdx = y * w + x;
+        const hVal = clamp(0.42 + cordMask * 0.26 + grain * 0.4, 0, 1);
+        heights[dIdx] = hVal;
+        bump[dIdx] = hVal;
+        rough[dIdx] = clamp(0.84 - cordMask * 0.26 + grain * 0.2, 0.50, 0.92);
+      }
+    } else {
+      // --- Band 3: Satin-Matte Black Neoprene Outer Back (#1b1e23) ---
+      const bandT = (v - 0.56) / 0.44;
+      const ribY = Math.sin(bandT * Math.PI * 2 * 14) * 0.025;
+      for (let x = 0; x < w; x++) {
+        const u = (x + 0.5) / w;
+        const fineGrain = Math.sin(u * Math.PI * 2 * 128 + bandT * 18.0) * 0.018;
+        const grain = (rng() - 0.5) * 0.045;
+        const delta = (ribY + fineGrain + grain) * 28;
+
+        const cIdx = (cy * w + x) * 4;
+        px[cIdx] = clamp(Math.round(27 + delta), 18, 44);
+        px[cIdx + 1] = clamp(Math.round(30 + delta), 20, 48);
+        px[cIdx + 2] = clamp(Math.round(35 + delta), 24, 54);
+        px[cIdx + 3] = 255;
+
+        const dIdx = y * w + x;
+        const hVal = clamp(0.48 + ribY * 0.8 + fineGrain + grain * 0.35, 0, 1);
+        heights[dIdx] = hVal;
+        bump[dIdx] = hVal;
+        rough[dIdx] = clamp(0.76 + grain * 0.28 - ribY * 0.4, 0.68, 0.86);
+      }
     }
   }
 
+  ctx.putImageData(imgData, 0, 0);
+
+  // --- Overlay Crisp Repeating Gates-Style White/Amber Markings on Outer Back (V in [0.58..0.98]) ---
+  // Canvas Y for V in [0.58..0.98] is cy in [5..107] (center cy = 56).
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 4, w, 104);
+  ctx.clip();
+
+  // Crisp edge timing ruler ticks every 8 mm (128 px), major ticks every 32 mm (512 px)
+  for (let i = 0; i < 8; i++) {
+    const tx = 16 + i * 128;
+    const isMajor = i % 4 === 0;
+    const isHalf = i % 2 === 0;
+    ctx.fillStyle = isMajor ? "#f2a93b" : "rgba(232, 240, 248, 0.82)";
+    const tickH = isMajor ? 14 : isHalf ? 10 : 7;
+    const tickW = isMajor ? 5 : 3;
+    // Upper edge ticks (near V=0.95) & lower edge ticks (near V=0.61)
+    ctx.fillRect(tx - tickW * 0.5, 10, tickW, tickH);
+    ctx.fillRect(tx - tickW * 0.5, 102 - tickH, tickW, tickH);
+  }
+
+  // Primary bold white Gates stencil + amber directional chevrons + spec code
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#eef3f8";
+  ctx.font = "900 38px 'Cascadia Code', Consolas, 'Arial Black', sans-serif";
+  ctx.fillText("GATES GT2", 34, 57);
+
+  // Amber bullet + "6MM"
+  ctx.fillStyle = "#f2a93b";
+  ctx.beginPath();
+  ctx.arc(286, 57, 6.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#eef3f8";
+  ctx.font = "900 36px 'Cascadia Code', Consolas, 'Arial Black', sans-serif";
+  ctx.fillText("6MM", 306, 57);
+
+  // Crisp amber directional chevrons ">>>"
+  ctx.fillStyle = "#f5a623";
+  ctx.font = "900 42px 'Cascadia Code', Consolas, 'Arial Black', sans-serif";
+  ctx.fillText(">>>", 420, 56);
+
+  // Second half of 64 mm tile: crisp secondary marking + timing code so short spans stay legible
+  ctx.fillStyle = "#dce6f0";
+  ctx.font = "800 32px 'Cascadia Code', Consolas, sans-serif";
+  ctx.fillText("POWERGRIP 2MR", 538, 57);
+
+  // Amber chevron pair + crisp white index bar near end of tile
+  ctx.fillStyle = "#f5a623";
+  ctx.font = "900 40px 'Cascadia Code', Consolas, 'Arial Black', sans-serif";
+  ctx.fillText(">>>", 872, 56);
+
+  ctx.fillStyle = "#eef3f8";
+  ctx.fillRect(986, 28, 12, 58);
+
+  ctx.restore();
+
+  // Synchronize painted-ink roughness & subtle micro-relief on outer back from rendered markings
+  const backRows = 112; // cy in [0..111] -> V in [0.5625..1.0]
+  const stamped = ctx.getImageData(0, 0, w, backRows).data;
+  for (let cy = 0; cy < backRows; cy++) {
+    const y = h - 1 - cy;
+    for (let x = 0; x < w; x++) {
+      const idx4 = (cy * w + x) * 4;
+      const luma = (stamped[idx4] * 0.3 + stamped[idx4 + 1] * 0.59 + stamped[idx4 + 2] * 0.11) / 255.0;
+      if (luma > 0.28) {
+        const inkStrength = smoothstep(0.28, 0.62, luma);
+        const dIdx = y * w + x;
+        rough[dIdx] = clamp(rough[dIdx] * (1.0 - inkStrength) + 0.46 * inkStrength, 0.40, 0.86);
+        const hInk = clamp(heights[dIdx] + inkStrength * 0.05, 0, 1);
+        heights[dIdx] = hInk;
+        bump[dIdx] = hInk;
+      }
+    }
+  }
+
+  const gt2BeltMap = new THREE.CanvasTexture(albedo);
+  gt2BeltMap.colorSpace = THREE.SRGBColorSpace;
+  gt2BeltMap.wrapS = THREE.RepeatWrapping;
+  gt2BeltMap.wrapT = THREE.RepeatWrapping;
+  gt2BeltMap.anisotropy = maxAniso;
+  gt2BeltMap.needsUpdate = true;
+
   return {
-    gt2BeltNormalMap: heightToNormalTexture(THREE, heights, w, h, 4.4, { anisotropy: maxAniso }),
+    gt2BeltMap,
+    gt2BeltRoughnessMap: grayscaleToDataTexture(THREE, rough, w, h, { anisotropy: maxAniso }),
+    gt2BeltNormalMap: heightToNormalTexture(THREE, heights, w, h, 4.6, { anisotropy: maxAniso }),
     gt2BeltBumpMap: grayscaleToDataTexture(THREE, bump, w, h, { anisotropy: maxAniso }),
   };
 }
@@ -1699,7 +1889,7 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
   // Build all procedural textures (zero external fetches)
   const { fdmNormalMap, fdmRoughnessMap } = buildFdmTextures(THREE, maxAniso);
   const { brushedAluNormalMap, brushedAluRoughnessMap } = buildBrushedAluTextures(THREE, maxAniso);
-  const { gt2BeltNormalMap, gt2BeltBumpMap } = buildGt2BeltTextures(THREE, maxAniso);
+  const { gt2BeltMap, gt2BeltRoughnessMap, gt2BeltNormalMap, gt2BeltBumpMap } = buildGt2BeltTextures(THREE, maxAniso);
   const { esdMatMap, esdMatRoughnessMap } = buildEsdMatTextures(THREE, maxAniso);
   const pcbTexture = buildPcbTexture(THREE, maxAniso);
   const carbonTexture = buildCarbonTextures(THREE, maxAniso);
@@ -1722,6 +1912,8 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
     fdmRoughnessMap,
     brushedAluNormalMap,
     brushedAluRoughnessMap,
+    gt2BeltMap,
+    gt2BeltRoughnessMap,
     gt2BeltNormalMap,
     gt2BeltBumpMap,
     esdMatMap,
@@ -1939,13 +2131,15 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
       roughness: 0.92,
     })),
     gt2Belt: trackMat(new THREE.MeshStandardMaterial({
-      color: 0x1e2124,
-      metalness: 0.04,
-      roughness: 0.82,
+      color: 0xffffff,
+      map: gt2BeltMap,
+      roughnessMap: gt2BeltRoughnessMap,
+      metalness: 0.05,
+      roughness: 1.0,
       normalMap: gt2BeltNormalMap,
       normalScale: new THREE.Vector2(0.85, 0.85),
       bumpMap: gt2BeltBumpMap,
-      bumpScale: 0.65,
+      bumpScale: 0.48,
     })),
     pcbEzBoard: trackMat(new THREE.MeshPhysicalMaterial({
       map: pcbTexture,

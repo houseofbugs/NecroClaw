@@ -71,8 +71,8 @@
 // --- NecroClaw Machine Geometry & Safety Defaults ---
 #define NC_X_MAX_MM        246.0f
 #define NC_D_MAX_MM        255.0f
-#define NC_Y_MAX_MM        195.0f
-#define NC_E_MAX_MM        10.4f
+#define NC_Y_MAX_MM        220.0f
+#define NC_E_MAX_MM        8.8f
 
 // Expanded keepout matching full 64.4 mm open finger radius + pendulum margin
 #define NC_CHUTE_KEEP_X    160.0f

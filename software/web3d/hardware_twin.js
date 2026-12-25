@@ -23,7 +23,7 @@ const DEFAULT_STEP_REF = {
   spool_radius_mm: 18.0,
   pulley_radius_mm: 6.3661977,
   wheel_radius_mm: 10.5,
-  leadscrew_lead_mm: 8.0,
+  leadscrew_lead_mm: 2.0,
 };
 
 const DEFAULT_2040_MEMBERS = [
@@ -186,30 +186,30 @@ function makeSharedMaterials(THREE, pbr) {
   });
 
   const makeBeltMaterial = () => {
-    let nMap = null;
-    let bMap = null;
-    if (tex.gt2BeltNormalMap) {
-      nMap = tex.gt2BeltNormalMap.clone();
-      nMap.wrapS = THREE.RepeatWrapping;
-      nMap.wrapT = THREE.RepeatWrapping;
-      nMap.needsUpdate = true;
-    }
-    if (tex.gt2BeltBumpMap) {
-      bMap = tex.gt2BeltBumpMap.clone();
-      bMap.wrapS = THREE.RepeatWrapping;
-      bMap.wrapT = THREE.RepeatWrapping;
-      bMap.needsUpdate = true;
-    }
+    const cloneBeltMap = (src) => {
+      if (!src) return null;
+      const cloned = src.clone();
+      cloned.wrapS = THREE.RepeatWrapping;
+      cloned.wrapT = THREE.RepeatWrapping;
+      cloned.needsUpdate = true;
+      return cloned;
+    };
+    const aMap = cloneBeltMap(tex.gt2BeltMap);
+    const rMap = cloneBeltMap(tex.gt2BeltRoughnessMap);
+    const nMap = cloneBeltMap(tex.gt2BeltNormalMap);
+    const bMap = cloneBeltMap(tex.gt2BeltBumpMap);
     const mat = new THREE.MeshStandardMaterial({
-      color: 0x1c1e22,
-      metalness: 0.08,
-      roughness: 0.72,
+      color: aMap ? 0xffffff : 0x1c1e22,
+      map: aMap,
+      roughnessMap: rMap,
+      metalness: 0.05,
+      roughness: rMap ? 1.0 : 0.72,
       normalMap: nMap,
       bumpMap: bMap,
-      bumpScale: 0.55,
+      bumpScale: 0.48,
       normalScale: new THREE.Vector2(0.85, 0.85),
     });
-    return { mat, maps: [nMap, bMap].filter(Boolean) };
+    return { mat, maps: [aMap, rMap, nMap, bMap].filter(Boolean) };
   };
 
   return {
@@ -659,43 +659,76 @@ export function createNema17(THREE, shared) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. True Helical Trapezoidal T8x8 Leadscrew + Flanged 4-Bolt Brass Nut
+// 5. True Helical Trapezoidal T8x2 Single-Start Leadscrew + Flanged 4-Bolt Brass Nut
 // ---------------------------------------------------------------------------
 export function createT8Leadscrew(THREE, mats, lengthMm = 54.0) {
-  const segR = 28;
-  const segZ = Math.max(48, Math.round(lengthMm * 1.4));
-  const geom = new THREE.CylinderGeometry(3.65, 3.65, lengthMm, segR, segZ, false);
+  const segR = 36;
+  const segZ = 224;
+  const geom = new THREE.CylinderGeometry(3.55, 3.55, lengthMm, segR, segZ, false);
   geom.rotateX(Math.PI / 2); // Align screw axis along CAD Z
 
   const pos = geom.attributes.position;
-  const lead = 8.0; // T8x8 (4-start, 2mm pitch, 8mm lead)
-  const starts = 4;
+  const colors = new Float32Array(pos.count * 3);
+  const rootColor = new THREE.Color(0x242930);  // deep oil-burnished greased charcoal thread roots
+  const crestColor = new THREE.Color(0xf5f9fd); // bright mirror-machined stainless flanks/crests
+  const capColor = new THREE.Color(0xdce4ec);
+  const tmpColor = new THREE.Color();
+
+  const lead = 2.0; // T8x2 single-start (2.0 mm pitch, 2.0 mm lead -> ~4.2 revs per 8.4 mm grip)
+  const starts = 1;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const y = pos.getY(i);
     const z = pos.getZ(i);
     const r = Math.hypot(x, y);
-    if (r < 0.8) continue; // preserve end cap centers
+    if (r < 0.8) {
+      // Preserve end-cap centers with clean machined steel tint
+      colors[i * 3] = capColor.r;
+      colors[i * 3 + 1] = capColor.g;
+      colors[i * 3 + 2] = capColor.b;
+      continue;
+    }
     const theta = Math.atan2(y, x);
-    // Normalized sawtooth/trapezoid wave along 4-start helix
-    const phase = ((starts * theta) / (Math.PI * 2) + z / lead) % 1;
-    const ph = phase < 0 ? phase + 1 : phase;
+    // Exact 1:1 upward helix: +screw_rad = +(e / 2.0) * 2*pi advances crests +e upward
+    const rawPhase = (starts * theta) / (Math.PI * 2) + z / lead;
+    const ph = ((rawPhase % 1) + 1) % 1;
     let trap = 0;
-    if (ph < 0.22) trap = ph / 0.22;
-    else if (ph < 0.50) trap = 1.0;
-    else if (ph < 0.72) trap = 1.0 - (ph - 0.50) / 0.22;
+    if (ph < 0.20) trap = ph / 0.20;
+    else if (ph < 0.52) trap = 1.0;
+    else if (ph < 0.72) trap = 1.0 - (ph - 0.52) / 0.20;
     else trap = 0.0;
-    const nr = 3.22 + trap * 0.78; // 6.44mm root to 8.0mm OD
+
+    const nr = 3.05 + trap * 0.95; // 6.10 mm root to 8.00 mm OD
     pos.setX(i, (x / r) * nr);
     pos.setY(i, (y / r) * nr);
+
+    // High-contrast root-to-crest shading + subtle longitudinal machined sheen modulation
+    const sheen = 0.91 + 0.09 * Math.sin(theta * 3.0 + z * 0.14);
+    const flankHighlight = trap > 0.10 && trap < 0.95 ? 0.06 : 0.0;
+    const blend = Math.min(1.0, Math.pow(trap, 0.78) + flankHighlight);
+    tmpColor.copy(rootColor).lerp(crestColor, blend).multiplyScalar(sheen);
+    colors[i * 3] = tmpColor.r;
+    colors[i * 3 + 1] = tmpColor.g;
+    colors[i * 3 + 2] = tmpColor.b;
   }
   pos.needsUpdate = true;
+  geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   geom.computeVertexNormals();
 
-  const mesh = new THREE.Mesh(geom, mats.stainless);
+  const screwMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    metalness: 0.95,
+    roughness: 0.16,
+    clearcoat: 0.24,
+    clearcoatRoughness: 0.14,
+    envMapIntensity: 1.55,
+  });
+
+  const mesh = new THREE.Mesh(geom, screwMat);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
-  mesh.name = "t8x8_leadscrew";
+  mesh.name = "t8x2_leadscrew";
   return mesh;
 }
 
@@ -727,55 +760,129 @@ export function createT8BrassNut(THREE, mats) {
 }
 
 // ---------------------------------------------------------------------------
-// 6. 5->8mm Aluminum Helical/Plum Jaw Coupler (OD 19mm, length 25mm)
+// 6. 5->8mm High-Contrast Aluminum Plum Jaw Coupler (OD 19mm, length 25mm)
 // ---------------------------------------------------------------------------
 export function createPlumCoupler(THREE, mats) {
   const g = new THREE.Group();
   g.name = "plum_coupler_5to8";
 
-  const hubGeo = new THREE.CylinderGeometry(9.5, 9.5, 9.5, 26).rotateX(Math.PI / 2);
-  const jawGeo = new THREE.BoxGeometry(5.8, 4.6, 7.0);
-  const clampBoltGeo = new THREE.CylinderGeometry(1.9, 1.9, 3.4, 12).rotateZ(Math.PI / 2);
+  const brightSilverMat = new THREE.MeshPhysicalMaterial({
+    color: 0xeaf1f8,
+    metalness: 0.96,
+    roughness: 0.14,
+    clearcoat: 0.22,
+    clearcoatRoughness: 0.14,
+    envMapIntensity: 1.75,
+  });
+  const crimsonSpiderMat = new THREE.MeshPhysicalMaterial({
+    color: 0xd92338,
+    metalness: 0.04,
+    roughness: 0.44,
+    clearcoat: 0.28,
+    clearcoatRoughness: 0.34,
+  });
+  const blackOxideMat = new THREE.MeshStandardMaterial({
+    color: 0x16191f,
+    metalness: 0.72,
+    roughness: 0.36,
+  });
+  const indexMarkMat = new THREE.MeshStandardMaterial({
+    color: 0xf4a828,
+    metalness: 0.22,
+    roughness: 0.34,
+  });
 
-  // Upper aluminum hub (connects to motor 5mm shaft)
-  const topHub = new THREE.Mesh(hubGeo, mats.aluRaw);
-  topHub.position.z = 7.8;
+  const hubGeo = new THREE.CylinderGeometry(9.5, 9.5, 8.8, 30).rotateX(Math.PI / 2);
+  const chamferGeo = new THREE.CylinderGeometry(8.9, 9.5, 0.8, 30).rotateX(Math.PI / 2);
+  const jawGeo = new THREE.BoxGeometry(5.6, 4.4, 7.6);
+  const spiderLobeGeo = new THREE.BoxGeometry(5.2, 3.8, 7.2);
+  const clampSlitGeo = new THREE.BoxGeometry(10.2, 1.4, 8.9);
+  const clampEarGeo = new THREE.CylinderGeometry(2.6, 2.6, 4.2, 14).rotateZ(Math.PI / 2);
+  const clampHexGeo = new THREE.CylinderGeometry(1.4, 1.4, 1.2, 6).rotateZ(Math.PI / 2);
+  const indexStripeGeo = new THREE.BoxGeometry(1.2, 2.2, 8.2);
+
+  // Upper machined silver hub (connects to motor 5mm shaft)
+  const topHub = new THREE.Mesh(hubGeo, brightSilverMat);
+  topHub.position.z = 8.1;
   topHub.castShadow = true;
   g.add(topHub);
+  const topChamfer = new THREE.Mesh(chamferGeo, brightSilverMat);
+  topChamfer.position.z = 12.9;
+  g.add(topChamfer);
 
-  // Lower aluminum hub (connects to T8 8mm screw)
-  const botHub = new THREE.Mesh(hubGeo, mats.aluRaw);
-  botHub.position.z = -7.8;
+  // Lower machined silver hub (connects to T8 8mm screw)
+  const botHub = new THREE.Mesh(hubGeo, brightSilverMat);
+  botHub.position.z = -8.1;
   botHub.castShadow = true;
   g.add(botHub);
+  const botChamfer = new THREE.Mesh(chamferGeo, brightSilverMat);
+  botChamfer.rotation.x = Math.PI;
+  botChamfer.position.z = -12.9;
+  g.add(botChamfer);
 
-  // Polyurethane crimson spider elastomer core
-  const spider = new THREE.Mesh(new THREE.CylinderGeometry(9.2, 9.2, 7.2, 22).rotateX(Math.PI / 2), mats.plumElastomer);
+  // High-contrast crimson polyurethane spider core + 6 protruding radial lobes
+  const spider = new THREE.Mesh(new THREE.CylinderGeometry(8.2, 8.2, 7.4, 24).rotateX(Math.PI / 2), crimsonSpiderMat);
   spider.castShadow = true;
   g.add(spider);
 
-  // 3 interlocking jaws per hub offset 60°
+  // 3 interlocking bright silver jaws per hub (offset 60°) + 6 crimson spider lobes between them (offset 30°)
   for (let i = 0; i < 3; i++) {
     const a1 = (i * Math.PI * 2) / 3;
-    const j1 = new THREE.Mesh(jawGeo, mats.aluRaw);
-    j1.position.set(Math.cos(a1) * 6.8, Math.sin(a1) * 6.8, 1.2);
+    const j1 = new THREE.Mesh(jawGeo, brightSilverMat);
+    j1.position.set(Math.cos(a1) * 6.9, Math.sin(a1) * 6.9, 1.0);
     j1.rotation.z = a1;
+    j1.castShadow = true;
     g.add(j1);
 
     const a2 = a1 + Math.PI / 3;
-    const j2 = new THREE.Mesh(jawGeo, mats.aluRaw);
-    j2.position.set(Math.cos(a2) * 6.8, Math.sin(a2) * 6.8, -1.2);
+    const j2 = new THREE.Mesh(jawGeo, brightSilverMat);
+    j2.position.set(Math.cos(a2) * 6.9, Math.sin(a2) * 6.9, -1.0);
     j2.rotation.z = a2;
+    j2.castShadow = true;
     g.add(j2);
   }
+  for (let i = 0; i < 6; i++) {
+    const aLobe = (i * Math.PI) / 3 + Math.PI / 6;
+    const lobe = new THREE.Mesh(spiderLobeGeo, crimsonSpiderMat);
+    lobe.position.set(Math.cos(aLobe) * 7.2, Math.sin(aLobe) * 7.2, 0.0);
+    lobe.rotation.z = aLobe;
+    lobe.castShadow = true;
+    g.add(lobe);
+  }
 
-  // Clamp bolts
-  const bTop = new THREE.Mesh(clampBoltGeo, mats.stainless);
-  bTop.position.set(9.2, 0, 8.2);
+  // Dark machined clamp-slit grooves + protruding black-oxide radial clamp bolts (180° opposed)
+  const slitTop = new THREE.Mesh(clampSlitGeo, blackOxideMat);
+  slitTop.position.set(4.8, 0, 8.1);
+  g.add(slitTop);
+  const slitBot = new THREE.Mesh(clampSlitGeo, blackOxideMat);
+  slitBot.position.set(-4.8, 0, -8.1);
+  g.add(slitBot);
+
+  const bTop = new THREE.Mesh(clampEarGeo, blackOxideMat);
+  bTop.position.set(9.8, 0, 8.1);
+  bTop.castShadow = true;
   g.add(bTop);
-  const bBot = new THREE.Mesh(clampBoltGeo, mats.stainless);
-  bBot.position.set(-9.2, 0, -8.2);
+  const bTopHex = new THREE.Mesh(clampHexGeo, mats.stainless);
+  bTopHex.position.set(11.6, 0, 8.1);
+  g.add(bTopHex);
+
+  const bBot = new THREE.Mesh(clampEarGeo, blackOxideMat);
+  bBot.position.set(-9.8, 0, -8.1);
+  bBot.castShadow = true;
   g.add(bBot);
+  const bBotHex = new THREE.Mesh(clampHexGeo, mats.stainless);
+  bBotHex.position.set(-11.6, 0, -8.1);
+  g.add(bBotHex);
+
+  // High-contrast machined index marks (90° from clamp bolts so rotation pops from every angle)
+  const idxTop = new THREE.Mesh(indexStripeGeo, indexMarkMat);
+  idxTop.position.set(0, 9.35, 8.1);
+  idxTop.rotation.z = Math.PI / 2;
+  g.add(idxTop);
+  const idxBot = new THREE.Mesh(indexStripeGeo, blackOxideMat);
+  idxBot.position.set(0, -9.35, -8.1);
+  idxBot.rotation.z = Math.PI / 2;
+  g.add(idxBot);
 
   return g;
 }
@@ -809,8 +916,13 @@ function makeSocketBolt(THREE, assets, lengthType = "45", showShank = false) {
 }
 
 // ---------------------------------------------------------------------------
-// Closed-loop 3D GT2 6mm toothed belt ribbon geometry with arc-length UVs
+// Closed-loop 3D GT2 6mm toothed belt ribbon geometry with V-zone UVs & 3D tooth relief
 // ---------------------------------------------------------------------------
+function smoothstepLocal(e0, e1, x) {
+  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+}
+
 function createBeltLoopGeometry(THREE, p0, r0, p1, r1, beltWidth = 6.0, beltThick = 1.38) {
   // Builds loop in local XY plane (width along Z), then caller rotates to match CAD axis
   const dx = p1[0] - p0[0];
@@ -818,37 +930,44 @@ function createBeltLoopGeometry(THREE, p0, r0, p1, r1, beltWidth = 6.0, beltThic
   const dist = Math.hypot(dx, dy);
   const baseAngle = Math.atan2(dy, dx);
 
-  // Sample centerline contour: arc around p1 (-pi/2 -> +pi/2), straight back, arc around p0 (+pi/2 -> +3pi/2)
+  // Sample centerline contour:
+  //   1) arc around p1 (-pi/2 -> +pi/2)
+  //   2) top straight span p1 -> p0 (~0.5..1.0 mm steps for crisp 2 mm pitch tooth relief)
+  //   3) arc around p0 (+pi/2 -> +3pi/2)
+  //   4) bottom straight span p0 -> p1
   const samples = [];
-  const arcSegs = 16;
+  const arcSegs = 24;
   const rMid0 = r0 + beltThick * 0.5;
   const rMid1 = r1 + beltThick * 0.5;
 
   for (let i = 0; i <= arcSegs; i++) {
     const a = baseAngle - Math.PI / 2 + (Math.PI * i) / arcSegs;
-    samples.push({ x: p1[0] + Math.cos(a) * rMid1, y: p1[1] + Math.sin(a) * rMid1, nx: Math.cos(a), ny: Math.sin(a) });
+    samples.push({ x: p1[0] + Math.cos(a) * rMid1, y: p1[1] + Math.sin(a) * rMid1, nx: Math.cos(a), ny: Math.sin(a), straight: 0.0 });
   }
-  const topSteps = Math.max(4, Math.round(dist / 24));
-  for (let i = 1; i < topSteps; i++) {
-    const t = i / topSteps;
+  const spanSteps = Math.max(12, Math.round(dist / 0.5));
+  const rampFrac = Math.min(0.15, 3.0 / Math.max(1.0, dist));
+  for (let i = 1; i < spanSteps; i++) {
+    const t = i / spanSteps;
     const a = baseAngle + Math.PI / 2;
     const sx = p1[0] + (p0[0] - p1[0]) * t + Math.cos(a) * (rMid1 + (rMid0 - rMid1) * t);
     const sy = p1[1] + (p0[1] - p1[1]) * t + Math.sin(a) * (rMid1 + (rMid0 - rMid1) * t);
-    samples.push({ x: sx, y: sy, nx: Math.cos(a), ny: Math.sin(a) });
+    const straight = smoothstepLocal(0, rampFrac, t) * smoothstepLocal(0, rampFrac, 1 - t);
+    samples.push({ x: sx, y: sy, nx: Math.cos(a), ny: Math.sin(a), straight });
   }
   for (let i = 0; i <= arcSegs; i++) {
     const a = baseAngle + Math.PI / 2 + (Math.PI * i) / arcSegs;
-    samples.push({ x: p0[0] + Math.cos(a) * rMid0, y: p0[1] + Math.sin(a) * rMid0, nx: Math.cos(a), ny: Math.sin(a) });
+    samples.push({ x: p0[0] + Math.cos(a) * rMid0, y: p0[1] + Math.sin(a) * rMid0, nx: Math.cos(a), ny: Math.sin(a), straight: 0.0 });
   }
-  for (let i = 1; i < topSteps; i++) {
-    const t = i / topSteps;
+  for (let i = 1; i < spanSteps; i++) {
+    const t = i / spanSteps;
     const a = baseAngle - Math.PI / 2;
     const sx = p0[0] + (p1[0] - p0[0]) * t + Math.cos(a) * (rMid0 + (rMid1 - rMid0) * t);
     const sy = p0[1] + (p1[1] - p0[1]) * t + Math.sin(a) * (rMid0 + (rMid1 - rMid0) * t);
-    samples.push({ x: sx, y: sy, nx: Math.cos(a), ny: Math.sin(a) });
+    const straight = smoothstepLocal(0, rampFrac, t) * smoothstepLocal(0, rampFrac, 1 - t);
+    samples.push({ x: sx, y: sy, nx: Math.cos(a), ny: Math.sin(a), straight });
   }
 
-  // Close loop
+  // Compute cumulative arc length along closed loop
   const n = samples.length;
   const arcLen = new Float32Array(n + 1);
   for (let i = 1; i <= n; i++) {
@@ -860,43 +979,192 @@ function createBeltLoopGeometry(THREE, p0, r0, p1, r1, beltWidth = 6.0, beltThic
   const hw = beltWidth * 0.5;
   const ht = beltThick * 0.5;
 
-  const positions = [];
-  const uvs = [];
+  // 8 vertices per slice (4 separate hard-edged faces for exact V-zone UV isolation):
+  //   Face 0 (outer back, +N):      V in [0.58..0.98]
+  //   Face 1 (+Z sidewall, +Z):     V in [0.55..0.49] (outer -> inner)
+  //   Face 2 (inner toothed, -N):   V in [0.46..0.02] + subtle ±0.28 mm 3D inner tooth relief
+  //   Face 3 (-Z sidewall, -Z):     V in [0.49..0.55] (inner -> outer)
+  const vertsPerSlice = 8;
+  const positions = new Float32Array((n + 1) * vertsPerSlice * 3);
+  const uvs = new Float32Array((n + 1) * vertsPerSlice * 2);
   const indices = [];
 
-  // 4-sided rectangular cross-section swept along samples
-  // Corners per slice: 0=outer-negZ, 1=outer-posZ, 2=inner-posZ, 3=inner-negZ
+  let pOff = 0;
+  let uvOff = 0;
   for (let i = 0; i <= n; i++) {
     const s = samples[i % n];
-    const u = arcLen[i] / 32.0; // 16 GT2 teeth @ 2.0mm pitch per texture repeat
-    const c = [
-      [s.x + s.nx * ht, s.y + s.ny * ht, -hw, 0],
-      [s.x + s.nx * ht, s.y + s.ny * ht, hw, 1],
-      [s.x - s.nx * ht, s.y - s.ny * ht, hw, 0],
-      [s.x - s.nx * ht, s.y - s.ny * ht, -hw, 1],
-    ];
-    for (let k = 0; k < 4; k++) {
-      positions.push(c[k][0], c[k][1], c[k][2]);
-      uvs.push(u, c[k][3]);
-    }
+    const al = arcLen[i];
+    const u = al / 64.0; // 32 GT2 teeth @ 2.0 mm pitch = 64.0 mm texture repeat
+
+    // Subtle 3D inner tooth radial relief (±0.28 mm @ 2.0 mm pitch on straight spans, smooth on arcs)
+    const toothPhase = ((al / 2.0) % 1.0 + 1.0) % 1.0;
+    const tooth = smoothstepLocal(0.32, 0.14, Math.abs(toothPhase - 0.5));
+    const innerDepth = ht + (tooth * 2.0 - 1.0) * 0.28 * s.straight;
+
+    const ox = s.x + s.nx * ht;
+    const oy = s.y + s.ny * ht;
+    const ix = s.x - s.nx * innerDepth;
+    const iy = s.y - s.ny * innerDepth;
+
+    // Face 0: outer back (outNeg -> outPos)
+    positions[pOff++] = ox; positions[pOff++] = oy; positions[pOff++] = -hw;
+    uvs[uvOff++] = u; uvs[uvOff++] = 0.58;
+    positions[pOff++] = ox; positions[pOff++] = oy; positions[pOff++] = hw;
+    uvs[uvOff++] = u; uvs[uvOff++] = 0.98;
+
+    // Face 1: +Z sidewall (outPos -> inPos)
+    positions[pOff++] = ox; positions[pOff++] = oy; positions[pOff++] = hw;
+    uvs[uvOff++] = u; uvs[uvOff++] = 0.55;
+    positions[pOff++] = ix; positions[pOff++] = iy; positions[pOff++] = hw;
+    uvs[uvOff++] = u; uvs[uvOff++] = 0.49;
+
+    // Face 2: inner toothed face (inPos -> inNeg)
+    positions[pOff++] = ix; positions[pOff++] = iy; positions[pOff++] = hw;
+    uvs[uvOff++] = u; uvs[uvOff++] = 0.46;
+    positions[pOff++] = ix; positions[pOff++] = iy; positions[pOff++] = -hw;
+    uvs[uvOff++] = u; uvs[uvOff++] = 0.02;
+
+    // Face 3: -Z sidewall (inNeg -> outNeg)
+    positions[pOff++] = ix; positions[pOff++] = iy; positions[pOff++] = -hw;
+    uvs[uvOff++] = u; uvs[uvOff++] = 0.49;
+    positions[pOff++] = ox; positions[pOff++] = oy; positions[pOff++] = -hw;
+    uvs[uvOff++] = u; uvs[uvOff++] = 0.55;
   }
 
   for (let i = 0; i < n; i++) {
-    const a = i * 4;
-    const b = (i + 1) * 4;
-    for (let k = 0; k < 4; k++) {
-      const k2 = (k + 1) % 4;
-      indices.push(a + k, b + k, b + k2);
-      indices.push(a + k, b + k2, a + k2);
+    const aBase = i * vertsPerSlice;
+    const bBase = (i + 1) * vertsPerSlice;
+    for (let f = 0; f < 4; f++) {
+      const a0 = aBase + f * 2;
+      const a1 = a0 + 1;
+      const b0 = bBase + f * 2;
+      const b1 = b0 + 1;
+      indices.push(a0, b0, b1, a0, b1, a1);
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+  geom.setIndex(indices);
+  geom.computeVertexNormals();
+  return { geom, totalLen };
+}
+
+/**
+ * Creates a unit-radius (R_outer = 1.0, R_inner = 0.68) annular wound GT2 belt pack sleeve
+ * aligned along local Y (CAD D axis). Scale X & Z by R_outer (14.8..17.8 mm) to visualize
+ * belt unwinding/rewinding on the hoist spool drum.
+ */
+function createWoundBeltSleeveGeometry(THREE, widthMm = 6.0, radialSegs = 36) {
+  const hw = widthMm * 0.5;
+  const rOut = 1.0;
+  const rIn = 0.68;
+  const uCircum = (Math.PI * 2 * 16.5) / 64.0; // ~1.62 Gates 64 mm repeats around drum
+
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const indices = [];
+
+  // 1) Outer cylindrical belt back face (V in [0.58..0.98], Gates markings wrap around drum!)
+  const outStart = 0;
+  for (let i = 0; i <= radialSegs; i++) {
+    const t = i / radialSegs;
+    const ang = t * Math.PI * 2;
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    const u = t * uCircum;
+    positions.push(ca * rOut, -hw, sa * rOut);
+    normals.push(ca, 0, sa);
+    uvs.push(u, 0.58);
+
+    positions.push(ca * rOut, hw, sa * rOut);
+    normals.push(ca, 0, sa);
+    uvs.push(u, 0.98);
+  }
+  for (let i = 0; i < radialSegs; i++) {
+    const a = outStart + i * 2;
+    const b = a + 2;
+    // Outward radial normal (+ca, 0, +sa): (a, a+1, b+1) & (a, b+1, b)
+    indices.push(a, a + 1, b + 1, a, b + 1, b);
+  }
+
+  // 2) Two annular sidewall cheeks (+Y and -Y, mapped to sidewall fiberglass cord V-band [0.49..0.55])
+  for (const sideSign of [-1, 1]) {
+    const yPos = sideSign * hw;
+    const base = positions.length / 3;
+    for (let i = 0; i <= radialSegs; i++) {
+      const t = i / radialSegs;
+      const ang = t * Math.PI * 2;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const u = t * uCircum;
+      positions.push(ca * rIn, yPos, sa * rIn);
+      normals.push(0, sideSign, 0);
+      uvs.push(u, 0.49);
+
+      positions.push(ca * rOut, yPos, sa * rOut);
+      normals.push(0, sideSign, 0);
+      uvs.push(u, 0.55);
+    }
+    for (let i = 0; i < radialSegs; i++) {
+      const a = base + i * 2;
+      const b = a + 2;
+      if (sideSign > 0) {
+        indices.push(a, b, b + 1, a, b + 1, a + 1);
+      } else {
+        indices.push(a, b + 1, b, a, a + 1, b + 1);
+      }
     }
   }
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
   geom.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
   geom.setIndex(indices);
-  geom.computeVertexNormals();
-  return { geom, totalLen };
+  return geom;
+}
+
+/**
+ * Allocates a persistent zero-allocation N-segment 4-sided GT2 ribbon BufferGeometry
+ * (8 vertices per slice for clean hard-edge normals & V-zone UV isolation).
+ */
+function createHoistRibbonBuffers(THREE, segs = 24) {
+  const slices = segs + 1;
+  const vertsPerSlice = 8;
+  const vertCount = slices * vertsPerSlice;
+  const posArr = new Float32Array(vertCount * 3);
+  const normArr = new Float32Array(vertCount * 3);
+  const uvArr = new Float32Array(vertCount * 2);
+  const indices = [];
+
+  for (let i = 0; i < segs; i++) {
+    const aBase = i * vertsPerSlice;
+    const bBase = (i + 1) * vertsPerSlice;
+    for (let f = 0; f < 4; f++) {
+      const a0 = aBase + f * 2;
+      const a1 = a0 + 1;
+      const b0 = bBase + f * 2;
+      const b1 = b0 + 1;
+      indices.push(a0, b0, b1, a0, b1, a1);
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  const posAttr = new THREE.BufferAttribute(posArr, 3);
+  const normAttr = new THREE.BufferAttribute(normArr, 3);
+  const uvAttr = new THREE.BufferAttribute(uvArr, 2);
+  posAttr.setUsage(THREE.DynamicDrawUsage);
+  normAttr.setUsage(THREE.DynamicDrawUsage);
+  uvAttr.setUsage(THREE.DynamicDrawUsage);
+  geom.setAttribute("position", posAttr);
+  geom.setAttribute("normal", normAttr);
+  geom.setAttribute("uv", uvAttr);
+  geom.setIndex(indices);
+
+  return { geom, posArr, normArr, uvArr, posAttr, normAttr, uvAttr, segs };
 }
 
 // ---------------------------------------------------------------------------
@@ -1234,25 +1502,51 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
     },
   );
 
-  // Twin Dynamic Hoist GT2 Belts paying tangentially from hoist spool (+X edge, spaced in D) down to yoke top tabs
+  // Twin Dynamic Hoist GT2 Straps (persistent zero-allocation 24-segment 4-sided ribbons)
+  // Aligned cleanly inside BOTH hoist-spool.stl (D in [168.6..197.0]) and claw-yoke.stl
+  // (D in [162.88..190.88]) at D_offsets = [-6.0, +6.0] around D_mid = 179.5, tangent X = spoolWorld[0] + 16.5.
   const hoistSpec = beltDefs.hoist_twin || {};
   const spoolWorld = hoistSpec.spool_center_mm || hoistSpec.spool_pos_mm || stepRef.spool_pos_mm || [203.0, 182.8, 572.5];
-  const hoistBeltXWorld = hoistSpec.belt_x_mm ?? (spoolWorld[0] + 13.85);
-  const hoistBeltDList = Array.isArray(hoistSpec.belt_d_list_mm) && hoistSpec.belt_d_list_mm.length >= 2
-    ? hoistSpec.belt_d_list_mm
-    : [177.0, 193.0];
+  const hoistBeltXWorld = spoolWorld[0] + 16.5;
+  const HOIST_D_MID = 179.5;
+  const HOIST_D_OFFSETS = [-6.0, 6.0];
+  const hoistBeltDList = [HOIST_D_MID + HOIST_D_OFFSETS[0], HOIST_D_MID + HOIST_D_OFFSETS[1]];
 
-  const hoistBeltGeo = new THREE.BoxGeometry(1.38, 6.0, 1.0);
-  const hoistBeltL = new THREE.Mesh(hoistBeltGeo, hoistBeltMat.mat);
-  const hoistBeltR = new THREE.Mesh(hoistBeltGeo, hoistBeltMat.mat);
+  const HOIST_SEGS = 24;
+  const hoistRibbonL = createHoistRibbonBuffers(THREE, HOIST_SEGS);
+  const hoistRibbonR = createHoistRibbonBuffers(THREE, HOIST_SEGS);
+  const hoistBeltL = new THREE.Mesh(hoistRibbonL.geom, hoistBeltMat.mat);
+  const hoistBeltR = new THREE.Mesh(hoistRibbonR.geom, hoistBeltMat.mat);
   hoistBeltL.name = "gt2_hoist_belt_left";
   hoistBeltR.name = "gt2_hoist_belt_right";
   hoistBeltL.castShadow = true;
   hoistBeltR.castShadow = true;
+  hoistBeltL.receiveShadow = true;
+  hoistBeltR.receiveShadow = true;
+  hoistBeltL.frustumCulled = false;
+  hoistBeltR.frustumCulled = false;
 
-  // Parent dynamic hoist belts to frameGroup (so world coords from spool to swinging yoke are exact!)
+  // Parent dynamic hoist straps to frameGroup (world coords from spool tangent to swinging yoke)
   frameGroup.add(hoistBeltL, hoistBeltR);
   beltMeshes.push(hoistBeltL, hoistBeltR);
+
+  // Twin Wound GT2 Belt Drum Sleeves on the Hoist Spool (shrinks from 17.8 mm -> 14.8 mm as belt pays out)
+  const hoistSpoolSleeveGroup = new THREE.Group();
+  hoistSpoolSleeveGroup.name = "gt2_hoist_spool_sleeves";
+  placeInParent(hoistSpoolSleeveGroup, [spoolWorld[0], HOIST_D_MID, spoolWorld[2]], "carriage");
+  const woundSleeveGeo = createWoundBeltSleeveGeometry(THREE, 6.0, 36);
+  const hoistSleeveL = new THREE.Mesh(woundSleeveGeo, hoistBeltMat.mat);
+  const hoistSleeveR = new THREE.Mesh(woundSleeveGeo, hoistBeltMat.mat);
+  hoistSleeveL.name = "gt2_hoist_spool_sleeve_left";
+  hoistSleeveR.name = "gt2_hoist_spool_sleeve_right";
+  hoistSleeveL.position.y = HOIST_D_OFFSETS[0];
+  hoistSleeveR.position.y = HOIST_D_OFFSETS[1];
+  hoistSleeveL.castShadow = true;
+  hoistSleeveR.castShadow = true;
+  hoistSleeveL.receiveShadow = true;
+  hoistSleeveR.receiveShadow = true;
+  hoistSpoolSleeveGroup.add(hoistSleeveL, hoistSleeveR);
+  beltMeshes.push(hoistSleeveL, hoistSleeveR);
 
   // --- 8. Dynamic Sagging Coiled Motor Cable (zero-allocation persistent BufferGeometry) ---
   // Parented to frameGroup and translated rigidly to (clawWorldX, clawWorldD, 0) so
@@ -1318,19 +1612,151 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
     _sinRing[j] = Math.sin(a);
   }
 
-  function updateBeltSpan(mesh, pStart, pEnd) {
-    _vDir.subVectors(pEnd, pStart);
-    const len = _vDir.length();
-    if (len < 0.5) {
+  // Pre-allocated scratch buffers for zero-allocation hoist strap ribbon updates
+  const _hoistPts = new Float32Array((HOIST_SEGS + 1) * 3);
+  const _hoistDist = new Float32Array(HOIST_SEGS + 1);
+  const _hTan = new THREE.Vector3();
+  const _hNOut = new THREE.Vector3();
+  const _hW = new THREE.Vector3();
+  const _hWRef = new THREE.Vector3(0, 1, 0);
+  const _tabOffL = new THREE.Vector3();
+  const _tabOffR = new THREE.Vector3();
+
+  /**
+   * Zero-allocation 24-segment GT2 hoist strap update with yoke-locked UVs (u = distFromYoke / 64.0)
+   * and smooth sinusoidal physical slack bow (+X up to 16 mm, slight ±D flare).
+   */
+  function updateHoistStrap(mesh, ribbon, yokePt, spoolPt, beltSlack, dFlareSign) {
+    const dx = spoolPt.x - yokePt.x;
+    const dy = spoolPt.y - yokePt.y;
+    const dz = spoolPt.z - yokePt.z;
+    const chordLen = Math.hypot(dx, dy, dz);
+    if (chordLen < 0.5) {
       mesh.visible = false;
       return;
     }
     mesh.visible = true;
-    _vMid.addVectors(pStart, pEnd).multiplyScalar(0.5);
-    mesh.position.copy(_vMid);
-    mesh.scale.set(1, 1, len);
-    _vDir.divideScalar(len);
-    mesh.quaternion.setFromUnitVectors(_zUp, _vDir);
+
+    // Physical slack bow: 0 when taut (beltSlack -> 0), smoothly bowing +X up to 16 mm when slack
+    const bowMag = beltSlack <= 0.05
+      ? 0.0
+      : Math.min(16.0, Math.sqrt(Math.max(0.0, chordLen * beltSlack) * 0.25) * Math.min(1.0, beltSlack / 2.0));
+    const bowD = bowMag * 0.22 * dFlareSign;
+
+    const segs = ribbon.segs;
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const bow = bowMag > 0.0 ? Math.sin(Math.PI * t) : 0.0;
+      const px = yokePt.x + dx * t + bowMag * bow;
+      const py = yokePt.y + dy * t + bowD * bow;
+      const pz = yokePt.z + dz * t;
+      _hoistPts[i * 3] = px;
+      _hoistPts[i * 3 + 1] = py;
+      _hoistPts[i * 3 + 2] = pz;
+      if (i === 0) {
+        _hoistDist[0] = 0.0;
+      } else {
+        const pdx = px - _hoistPts[(i - 1) * 3];
+        const pdy = py - _hoistPts[(i - 1) * 3 + 1];
+        const pdz = pz - _hoistPts[(i - 1) * 3 + 2];
+        _hoistDist[i] = _hoistDist[i - 1] + Math.hypot(pdx, pdy, pdz);
+      }
+    }
+
+    const hw = 3.0;  // 6.0 mm GT2 belt width along D
+    const ht = 0.69; // 1.38 mm GT2 belt thickness along X
+    const posArr = ribbon.posArr;
+    const normArr = ribbon.normArr;
+    const uvArr = ribbon.uvArr;
+    let pOff = 0;
+    let nOff = 0;
+    let uvOff = 0;
+
+    for (let i = 0; i <= segs; i++) {
+      const ip = i > 0 ? i - 1 : 0;
+      const inx = i < segs ? i + 1 : segs;
+      _hTan.set(
+        _hoistPts[inx * 3] - _hoistPts[ip * 3],
+        _hoistPts[inx * 3 + 1] - _hoistPts[ip * 3 + 1],
+        _hoistPts[inx * 3 + 2] - _hoistPts[ip * 3 + 2],
+      ).normalize();
+
+      // Right-handed triad: N_out = W_ref x T (~ +X outer back), W = T x N_out (~ +D width)
+      _hNOut.crossVectors(_hWRef, _hTan);
+      if (_hNOut.lengthSq() < 1e-4) _hNOut.set(1, 0, 0);
+      else _hNOut.normalize();
+      _hW.crossVectors(_hTan, _hNOut).normalize();
+
+      const cx = _hoistPts[i * 3];
+      const cy = _hoistPts[i * 3 + 1];
+      const cz = _hoistPts[i * 3 + 2];
+      const nx = _hNOut.x;
+      const ny = _hNOut.y;
+      const nz = _hNOut.z;
+      const wx = _hW.x;
+      const wy = _hW.y;
+      const wz = _hW.z;
+
+      const outPosX = cx + nx * ht + wx * hw;
+      const outPosY = cy + ny * ht + wy * hw;
+      const outPosZ = cz + nz * ht + wz * hw;
+
+      const outNegX = cx + nx * ht - wx * hw;
+      const outNegY = cy + ny * ht - wy * hw;
+      const outNegZ = cz + nz * ht - wz * hw;
+
+      const inNegX = cx - nx * ht - wx * hw;
+      const inNegY = cy - ny * ht - wy * hw;
+      const inNegZ = cz - nz * ht - wz * hw;
+
+      const inPosX = cx - nx * ht + wx * hw;
+      const inPosY = cy - ny * ht + wy * hw;
+      const inPosZ = cz - nz * ht + wz * hw;
+
+      // Yoke-locked UVs: u = distFromYoke / 64.0 starting at 0 on the yoke clamp!
+      const u = _hoistDist[i] / 64.0;
+
+      // Face 0: +N_out outer neoprene back (V in [0.58..0.98])
+      posArr[pOff++] = outPosX; posArr[pOff++] = outPosY; posArr[pOff++] = outPosZ;
+      normArr[nOff++] = nx; normArr[nOff++] = ny; normArr[nOff++] = nz;
+      uvArr[uvOff++] = u; uvArr[uvOff++] = 0.58;
+
+      posArr[pOff++] = outNegX; posArr[pOff++] = outNegY; posArr[pOff++] = outNegZ;
+      normArr[nOff++] = nx; normArr[nOff++] = ny; normArr[nOff++] = nz;
+      uvArr[uvOff++] = u; uvArr[uvOff++] = 0.98;
+
+      // Face 1: -W front sidewall (V in [0.55..0.49])
+      posArr[pOff++] = outNegX; posArr[pOff++] = outNegY; posArr[pOff++] = outNegZ;
+      normArr[nOff++] = -wx; normArr[nOff++] = -wy; normArr[nOff++] = -wz;
+      uvArr[uvOff++] = u; uvArr[uvOff++] = 0.55;
+
+      posArr[pOff++] = inNegX; posArr[pOff++] = inNegY; posArr[pOff++] = inNegZ;
+      normArr[nOff++] = -wx; normArr[nOff++] = -wy; normArr[nOff++] = -wz;
+      uvArr[uvOff++] = u; uvArr[uvOff++] = 0.49;
+
+      // Face 2: -N_out inner toothed face (V in [0.02..0.46])
+      posArr[pOff++] = inNegX; posArr[pOff++] = inNegY; posArr[pOff++] = inNegZ;
+      normArr[nOff++] = -nx; normArr[nOff++] = -ny; normArr[nOff++] = -nz;
+      uvArr[uvOff++] = u; uvArr[uvOff++] = 0.02;
+
+      posArr[pOff++] = inPosX; posArr[pOff++] = inPosY; posArr[pOff++] = inPosZ;
+      normArr[nOff++] = -nx; normArr[nOff++] = -ny; normArr[nOff++] = -nz;
+      uvArr[uvOff++] = u; uvArr[uvOff++] = 0.46;
+
+      // Face 3: +W rear sidewall (V in [0.49..0.55])
+      posArr[pOff++] = inPosX; posArr[pOff++] = inPosY; posArr[pOff++] = inPosZ;
+      normArr[nOff++] = wx; normArr[nOff++] = wy; normArr[nOff++] = wz;
+      uvArr[uvOff++] = u; uvArr[uvOff++] = 0.49;
+
+      posArr[pOff++] = outPosX; posArr[pOff++] = outPosY; posArr[pOff++] = outPosZ;
+      normArr[nOff++] = wx; normArr[nOff++] = wy; normArr[nOff++] = wz;
+      uvArr[uvOff++] = u; uvArr[uvOff++] = 0.55;
+    }
+
+    ribbon.posAttr.needsUpdate = true;
+    ribbon.normAttr.needsUpdate = true;
+    ribbon.uvAttr.needsUpdate = true;
+    ribbon.geom.computeBoundingSphere();
   }
 
   function rebuildCoiledCable(startLocal, endLocal) {
@@ -1407,6 +1833,8 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
     const x = Number(state.x ?? 0);
     const d = Number(state.d ?? 0);
     const y = Number(state.y ?? 0);
+    const clawY = Number(state.claw_y ?? y);
+    const beltSlack = Math.max(0.0, Number(state.belt_slack ?? Math.max(0.0, y - clawY)));
     const wheelDRad = Number(state.wheel_d_rad ?? d / stepRef.wheel_radius_mm);
     const wheelXRad = Number(state.wheel_x_rad ?? x / stepRef.wheel_radius_mm);
     const pulleyDRad = Number(state.pulley_d_rad ?? d / stepRef.pulley_radius_mm);
@@ -1427,52 +1855,56 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
       else idl.spinGroup.rotation.z = pulleyDRad;
     }
 
-    // 3. Spin T8x8 helical leadscrew + plum jaw coupler
+    // 3. Spin T8x2 single-start helical leadscrew + high-contrast plum jaw coupler
     screwSpinGroup.rotation.z = screwRad;
 
-    // 4. Scroll GT2 toothed belt UV offsets (16 teeth * 2mm pitch = 32mm per texture repeat)
-    const uvPerMm = 1.0 / 32.0;
-    for (const mp of depthBeltLMat.maps) mp.offset.x = d * uvPerMm;
-    for (const mp of depthBeltRMat.maps) mp.offset.x = d * uvPerMm;
-    for (const mp of gantryBeltXMat.maps) mp.offset.x = x * uvPerMm;
-    for (const mp of hoistBeltMat.maps) mp.offset.x = y * uvPerMm;
+    // 4. Scroll closed-loop GT2 belt UV offsets 1:1 with moving carriages/trolleys (64.0 mm U-repeat)
+    const uvPerMm = 1.0 / 64.0;
+    for (const mp of depthBeltLMat.maps) mp.offset.x = -d * uvPerMm;
+    for (const mp of depthBeltRMat.maps) mp.offset.x = -d * uvPerMm;
+    for (const mp of gantryBeltXMat.maps) mp.offset.x = -x * uvPerMm;
 
-    // 5. Compute dynamic spool tangent -> claw-yoke belt tabs (follows y AND pendulum sway!)
+    // 5. Update wound GT2 drum sleeves on hoist spool (unwind/rewind radius + rotation)
+    const spoolOuterR = Math.max(12.0, 17.8 - (Math.max(0.0, Math.min(220.0, y)) / 220.0) * 3.0);
+    hoistSleeveL.scale.set(spoolOuterR, 1.0, spoolOuterR);
+    hoistSleeveR.scale.set(spoolOuterR, 1.0, spoolOuterR);
+    hoistSpoolSleeveGroup.rotation.y = -spoolRad;
+
+    // 6. Update twin vertical hoist GT2 straps (yoke-locked UVs + physical slack bow)
     const clawWorldX = anchors?.clawX ?? (92.0 + x);
     const clawWorldD = anchors?.clawD ?? (64.0 + d);
     const dxTravel = clawWorldX - stepRef.claw_x_mm;
     const ddTravel = clawWorldD - stepRef.claw_d_mm;
     const spZ = spoolWorld[2];
 
-    const yokeTopZ = anchors?.yokeTopZ ?? ((hoistSpec.yoke_attach_z_mm ?? stepRef.yoke_top_z_mm) - y);
-    _eulerSwing.set(swingD * DEG2RAD, -swingX * DEG2RAD, 0, "XYZ");
+    const yokeTopZ = anchors?.yokeTopZ ?? ((hoistSpec.yoke_attach_z_mm ?? stepRef.yoke_top_z_mm) - clawY);
+    // Match clawPivotGroup rotation order ("YXZ", rx = -swingD, ry = +swingX)
+    _eulerSwing.set(-swingD * DEG2RAD, swingX * DEG2RAD, 0, "YXZ");
     _quatSwing.setFromEuler(_eulerSwing);
 
     const beltOffX = hoistBeltXWorld - stepRef.claw_x_mm;
     const dOffL = hoistBeltDList[0] - stepRef.claw_d_mm;
     const dOffR = hoistBeltDList[1] - stepRef.claw_d_mm;
 
-    const tabOffsetL = new THREE.Vector3(0, dOffL, 0).applyQuaternion(_quatSwing);
-    const tabOffsetR = new THREE.Vector3(0, dOffR, 0).applyQuaternion(_quatSwing);
+    _tabOffL.set(0, dOffL, 0).applyQuaternion(_quatSwing);
+    _tabOffR.set(0, dOffR, 0).applyQuaternion(_quatSwing);
 
     const spoolExitL = _vA.set(stepRef.claw_x_mm + dxTravel + beltOffX, stepRef.claw_d_mm + ddTravel + dOffL, spZ);
-    const yokeTabL = _vB.set(clawWorldX + tabOffsetL.x, clawWorldD + tabOffsetL.y, yokeTopZ + tabOffsetL.z);
+    const yokeTabL = _vB.set(clawWorldX + _tabOffL.x, clawWorldD + _tabOffL.y, yokeTopZ + _tabOffL.z);
     if (anchors?.spoolExitL) spoolExitL.set(anchors.spoolExitL[0], anchors.spoolExitL[1], anchors.spoolExitL[2]);
     if (anchors?.yokeTabL) yokeTabL.set(anchors.yokeTabL[0], anchors.yokeTabL[1], anchors.yokeTabL[2]);
-    updateBeltSpan(hoistBeltL, spoolExitL, yokeTabL);
+    updateHoistStrap(hoistBeltL, hoistRibbonL, yokeTabL, spoolExitL, beltSlack, -1.0);
 
     const spoolExitR = _vA.set(stepRef.claw_x_mm + dxTravel + beltOffX, stepRef.claw_d_mm + ddTravel + dOffR, spZ);
-    const yokeTabR = _vB.set(clawWorldX + tabOffsetR.x, clawWorldD + tabOffsetR.y, yokeTopZ + tabOffsetR.z);
+    const yokeTabR = _vB.set(clawWorldX + _tabOffR.x, clawWorldD + _tabOffR.y, yokeTopZ + _tabOffR.z);
     if (anchors?.spoolExitR) spoolExitR.set(anchors.spoolExitR[0], anchors.spoolExitR[1], anchors.spoolExitR[2]);
     if (anchors?.yokeTabR) yokeTabR.set(anchors.yokeTabR[0], anchors.yokeTabR[1], anchors.yokeTabR[2]);
-    updateBeltSpan(hoistBeltR, spoolExitR, yokeTabR);
-    const hoistSpanLen = Math.max(16.0, Math.abs(spZ - yokeTopZ));
-    for (const mp of hoistBeltMat.maps) mp.repeat.x = hoistSpanLen / 32.0;
+    updateHoistStrap(hoistBeltR, hoistRibbonR, yokeTabR, spoolExitR, beltSlack, 1.0);
 
-    // 6. Dynamic coiled motor cable — rigidly translated with (clawWorldX, clawWorldD)
+    // 7. Dynamic coiled motor cable — rigidly translated with (clawWorldX, clawWorldD)
     // so horizontal X/D claw motion triggers ZERO geometry updates!
     cableMesh.position.set(clawWorldX, clawWorldD, 0);
-    const cableKey = `${Math.round(y * 2)},${Math.round(swingX * 3)},${Math.round(swingD * 3)}`;
+    const cableKey = `${Math.round(yokeTopZ * 2)},${Math.round(swingX * 3)},${Math.round(swingD * 3)}`;
     if (cableKey !== lastCableKey) {
       lastCableKey = cableKey;
       const startLocal = _vA.set(26.0, 30.0, 528.0);

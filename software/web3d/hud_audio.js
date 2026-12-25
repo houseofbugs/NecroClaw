@@ -260,11 +260,47 @@ export function createHudAudio({
     const qLen = Array.isArray(st.queue) ? st.queue.length : 0;
     setText("val-qwp", `${qLen}/${st.wins ?? 0}/${st.plays ?? 0}`);
     setText("val-xd", `${Math.round(st.x ?? 0)} / ${Math.round(st.d ?? 0)}`);
-    setText("val-y", `${Math.round(st.y ?? 0)} mm`);
-    setText("val-e", `${Number(st.e ?? 0).toFixed(1)} mm`);
+
+    const clawY = Number(st.claw_y ?? st.y ?? 0);
+    const beltSlack = Number(st.belt_slack ?? Math.max(0, Number(st.y ?? 0) - clawY));
+    const yEl = document.getElementById("val-y");
+    if (yEl) {
+      const yText = beltSlack > 1.5
+        ? `${Math.round(clawY)} +${Math.round(beltSlack)}`
+        : `${Math.round(clawY)} mm`;
+      if (yEl.textContent !== yText) yEl.textContent = yText;
+      const yCls = beltSlack > 1.5 ? "v cyan" : "v";
+      if (yEl.className !== yCls) yEl.className = yCls;
+      yEl.title = beltSlack > 1.5
+        ? `Claw ${clawY.toFixed(1)} mm · Spool ${Number(st.y ?? 0).toFixed(1)} mm · Belt Slack +${beltSlack.toFixed(1)} mm`
+        : `Hoist ${clawY.toFixed(1)} mm (belt taut)`;
+    }
+
+    const gripStage = String(st.grip_stage || "IDLE").toUpperCase();
+    const eEl = document.getElementById("val-e");
+    if (eEl) {
+      const eVal = Number(st.e ?? 0).toFixed(1);
+      const eText = gripStage === "HOLD"
+        ? `${eVal} HLD`
+        : (gripStage === "PEAK" ? `${eVal} PK` : `${eVal} mm`);
+      if (eEl.textContent !== eText) eEl.textContent = eText;
+      const eCls = gripStage === "HOLD" ? "v warn" : (gripStage === "PEAK" ? "v ok" : "v");
+      if (eEl.className !== eCls) eEl.className = eCls;
+      eEl.title = `Grip stroke ${eVal} mm · Stage: ${gripStage}`;
+    }
+
     const sway = Math.max(Math.abs(st.swing_x ?? 0), Math.abs(st.swing_d ?? 0));
     setText("val-sway", `${sway.toFixed(1)}°`);
-    setText("val-cfg", `${Math.round(st.drop_mm ?? 180)}/${st.grip_ma ?? 450}`);
+
+    const arcadeMode = st.arcade_mode !== false;
+    const dropMm = Math.round(st.drop_mm ?? 216);
+    const gripMa = st.grip_ma ?? 450;
+    const cfgEl = document.getElementById("val-cfg");
+    if (cfgEl) {
+      const cfgText = `${dropMm}/${gripMa}${arcadeMode ? "A" : "H"}`;
+      if (cfgEl.textContent !== cfgText) cfgEl.textContent = cfgText;
+      cfgEl.title = `Drop ${dropMm} mm · Grip ${gripMa} mA · Mode: ${arcadeMode ? "ARCADE (2-stage hold drop)" : "HONEST (full hold)"}`;
+    }
     setText("player-label", st.player ? `P: ${st.player}` : (st.last_winner ? `LAST: ${st.last_winner}` : "NO PLAYER"));
     setText("sfx-label", `SFX: ${st.muted ? "MUTED" : (st.sfx_name || "IDLE")}`);
 
@@ -650,7 +686,7 @@ export function createHudAudio({
       latestBusyMotion = (st.phase && st.phase !== "IDLE") || Math.abs(st.vx || 0) > 0.5 || Math.abs(st.vd || 0) > 0.5 || Math.abs(st.vy || 0) > 0.5;
       if (onState) onState(st);
       const now = performance.now();
-      const domKey = `${st.sfx_seq}|${st.mode}|${st.phase}|${st.hud_mode}`;
+      const domKey = `${st.sfx_seq}|${st.mode}|${st.phase}|${st.hud_mode}|${st.grip_stage}|${st.arcade_mode}`;
       if (domKey !== lastDomKey || now - lastDomUpdateMs >= 50) {
         lastDomKey = domKey;
         lastDomUpdateMs = now;

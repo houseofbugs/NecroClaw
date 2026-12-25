@@ -71,7 +71,7 @@ function makeFallbackCanvasRenderer(container, onStats) {
     }
     const x = 92 + (state?.x ?? 0);
     const d = 64 + (state?.d ?? 0);
-    const y = state?.y ?? 0;
+    const y = state?.claw_y ?? state?.y ?? 0;
     line3([25, d, 510], [405, d, 510], "#6de698", 3);
     line3([x, d, 510], [x, d, 460 - y], "#d8e0dc", 2);
   }
@@ -231,6 +231,8 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     const dBase = clawMeta.d_base_mm ?? 64.0;
     const deckZ = clawMeta.deck_top_z_mm ?? 64.0;
     const yokeHomeZ = clawMeta.yoke_home_top_z_mm ?? stepRef.yoke_top_z_mm ?? 460.0;
+    const leadMm = clawMeta.leadscrew_lead_mm ?? 2.0;
+    const eMaxMm = linkage.e_max_mm ?? 8.8;
     const clawRefX = stepRef.claw_x_mm ?? 215.0;
     const clawRefD = stepRef.claw_d_mm ?? 185.0;
     const gantryRefD = stepRef.gantry_d_mm ?? 215.0;
@@ -914,10 +916,10 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     let stateRecvMs = performance.now();
     let isMovingVisually = false;
 
-    const kinTarget = { x: 0, d: 0, y: 0, e: 0, swingX: 0, swingD: 0, paddleDeg: 0, vx: 0, vd: 0, vy: 0, ve: 0 };
-    const kinVis = { x: 0, d: 0, y: 0, e: 0, swingX: 0, swingD: 0, paddleDeg: 0 };
+    const kinTarget = { x: 0, d: 0, y: 0, clawY: 0, beltSlack: 0, e: 0, swingX: 0, swingD: 0, paddleDeg: 0, vx: 0, vd: 0, vy: 0, clawVy: 0, ve: 0 };
+    const kinVis = { x: 0, d: 0, y: 0, clawY: 0, beltSlack: 0, e: 0, swingX: 0, swingD: 0, paddleDeg: 0 };
     const prizeStates = new Map(); // id -> { mesh, tx, td, tz, trx, try, trz, cx, cd, cz, crx, cry, crz, visible, active }
-    const _kinPose = { x: 0, d: 0, y: 0, swing_x: 0, swing_d: 0, wheel_x_rad: 0, wheel_d_rad: 0, pulley_x_rad: 0, pulley_d_rad: 0, spool_rad: 0, screw_rad: 0 };
+    const _kinPose = { x: 0, d: 0, y: 0, claw_y: 0, belt_slack: 0, swing_x: 0, swing_d: 0, wheel_x_rad: 0, wheel_d_rad: 0, pulley_x_rad: 0, pulley_d_rad: 0, spool_rad: 0, screw_rad: 0 };
     const _qTmp = new THREE.Quaternion();
 
     const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -927,9 +929,15 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       if (!st) return;
       stateRecvMs = performance.now();
 
+      const stY = Number(st.y ?? 0);
+      const stClawY = Number(st.claw_y ?? stY);
+      const stSlack = Math.max(0.0, Number(st.belt_slack ?? Math.max(0.0, stY - stClawY)));
+
       kinTarget.x = Number(st.x ?? 0);
       kinTarget.d = Number(st.d ?? 0);
-      kinTarget.y = Number(st.y ?? 0);
+      kinTarget.y = stY;
+      kinTarget.clawY = stClawY;
+      kinTarget.beltSlack = stSlack;
       kinTarget.e = Number(st.e ?? 0);
       kinTarget.swingX = Number(st.swing_x ?? 0);
       kinTarget.swingD = Number(st.swing_d ?? 0);
@@ -937,6 +945,9 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       kinTarget.vx = Number(st.vx ?? 0);
       kinTarget.vd = Number(st.vd ?? 0);
       kinTarget.vy = Number(st.vy ?? 0);
+      kinTarget.clawVy = st.claw_vy !== undefined
+        ? Number(st.claw_vy)
+        : (stSlack > 0.2 ? 0.0 : kinTarget.vy);
       kinTarget.ve = Number(st.ve ?? 0);
 
       // Snap visual state instantaneously on very first packet so initial frame is exact
@@ -944,6 +955,8 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
         kinVis.x = kinTarget.x;
         kinVis.d = kinTarget.d;
         kinVis.y = kinTarget.y;
+        kinVis.clawY = kinTarget.clawY;
+        kinVis.beltSlack = kinTarget.beltSlack;
         kinVis.e = kinTarget.e;
         kinVis.swingX = kinTarget.swingX;
         kinVis.swingD = kinTarget.swingD;
@@ -1034,8 +1047,11 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       const leadDt = Math.min(0.024, Math.max(0, (now - stateRecvMs) * 0.001));
       const goalX = clamp(kinTarget.x + kinTarget.vx * leadDt, 0.0, 246.0);
       const goalD = clamp(kinTarget.d + kinTarget.vd * leadDt, 0.0, 255.0);
-      const goalY = clamp(kinTarget.y + kinTarget.vy * leadDt, 0.0, 195.0);
-      const goalE = clamp(kinTarget.e + kinTarget.ve * leadDt, 0.0, 8.4);
+      const goalY = clamp(kinTarget.y + kinTarget.vy * leadDt, 0.0, 220.0);
+      const goalClawY = clamp(Math.min(goalY, kinTarget.clawY + kinTarget.clawVy * leadDt), 0.0, 220.0);
+      const slackDelta = Math.max(0.0, goalY - goalClawY) - Math.max(0.0, kinTarget.y - kinTarget.clawY);
+      const goalSlack = Math.max(0.0, kinTarget.beltSlack + slackDelta);
+      const goalE = clamp(kinTarget.e + kinTarget.ve * leadDt, 0.0, eMaxMm);
 
       const alpha = 1.0 - Math.exp(-Math.min(frameDt, 0.1) * 48.0);
       const blend = (cur, goal) => (Math.abs(goal - cur) < 0.0015 ? goal : cur + (goal - cur) * alpha);
@@ -1043,6 +1059,8 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       kinVis.x = blend(kinVis.x, goalX);
       kinVis.d = blend(kinVis.d, goalD);
       kinVis.y = blend(kinVis.y, goalY);
+      kinVis.clawY = blend(kinVis.clawY, goalClawY);
+      kinVis.beltSlack = blend(kinVis.beltSlack, goalSlack);
       kinVis.e = blend(kinVis.e, goalE);
       kinVis.swingX = blend(kinVis.swingX, kinTarget.swingX);
       kinVis.swingD = blend(kinVis.swingD, kinTarget.swingD);
@@ -1051,16 +1069,18 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       const clawX = xBase + kinVis.x;
       const clawD = dBase + kinVis.d;
       const hoistY = kinVis.y;
+      const clawY = kinVis.clawY;
+      const beltSlack = Math.max(0.0, kinVis.beltSlack);
       const gripE = kinVis.e;
       const swingX = kinVis.swingX;
       const swingD = kinVis.swingD;
       const paddleDeg = kinVis.paddleDeg;
 
-      // Move gantry (D), carriage (X), and claw pendulum pivot (X, D, yokeHomeZ - Y)
+      // Move gantry (D), carriage (X), and claw pendulum pivot (X, D, yokeHomeZ - clawY)
       gantryGroup.position.y = clawD + gantryDOffset;
       carriageGroup.position.x = clawX;
 
-      const yokeZ = yokeHomeZ - hoistY;
+      const yokeZ = yokeHomeZ - clawY;
       clawPivotGroup.position.set(clawX, clawD, yokeZ);
       clawPivotGroup.rotation.y = degToRad(swingX);
       clawPivotGroup.rotation.x = degToRad(-swingD);
@@ -1069,7 +1089,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       const spoolRad = hoistY / 18.0;
       const pulleyXRad = kinVis.x / 6.3661977;
       const pulleyDRad = kinVis.d / 6.3661977;
-      const screwRad = (gripE / 8.0) * Math.PI * 2;
+      const screwRad = (gripE / leadMm) * Math.PI * 2;
       const radMap = {
         spool_rad: spoolRad,
         pulley_x_rad: pulleyXRad,
@@ -1082,7 +1102,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
         sp.pivot.quaternion.copy(_qTmp);
       }
 
-      // Exact closed-form 4-bar linkage kinematics (zero detachment across 0..8.4 mm!)
+      // Exact closed-form 4-bar linkage kinematics (zero detachment across 0..eMaxMm!)
       nutCarrierGroup.position.set(0, 0, linkage.nut_clevis_z_rel_yoke_mm + gripE);
       const { fingerRotX, linkRotX } = solveClawLinkage(gripE, linkage);
       for (let i = 0; i < 3; i++) {
@@ -1093,10 +1113,12 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       // Chute paddle pivot
       paddlePivot.rotation.y = degToRad(paddleDeg);
 
-      // Update hardware twin (V-wheels, F695 bearings, T8 leadscrew, plum coupler, GT2 belts, zero-alloc cable)
+      // Update hardware twin (V-wheels, F695 bearings, T8x2 leadscrew, plum coupler, GT2 belts + slack, zero-alloc cable)
       _kinPose.x = kinVis.x;
       _kinPose.d = kinVis.d;
       _kinPose.y = hoistY;
+      _kinPose.claw_y = clawY;
+      _kinPose.belt_slack = beltSlack;
       _kinPose.swing_x = swingX;
       _kinPose.swing_d = swingD;
       _kinPose.wheel_x_rad = kinVis.x / 10.5;
@@ -1133,14 +1155,17 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
         Math.abs(kinTarget.vx) > 0.5 ||
         Math.abs(kinTarget.vd) > 0.5 ||
         Math.abs(kinTarget.vy) > 0.5 ||
+        Math.abs(kinTarget.clawVy) > 0.5 ||
         Math.abs(kinTarget.ve) > 0.5 ||
         Math.abs(goalX - kinVis.x) > 0.02 ||
         Math.abs(goalD - kinVis.d) > 0.02 ||
         Math.abs(goalY - kinVis.y) > 0.02 ||
+        Math.abs(goalClawY - kinVis.clawY) > 0.02 ||
+        Math.abs(goalSlack - kinVis.beltSlack) > 0.02 ||
         Math.abs(kinTarget.swingX - swingX) > 0.02 ||
         Math.abs(kinTarget.swingD - swingD) > 0.02;
 
-      const sig = `${Math.round(clawX * 10)}|${Math.round(clawD * 10)}|${Math.round(hoistY * 10)}|${Math.round(gripE * 20)}|${Math.round(swingX * 10)}|${Math.round(swingD * 10)}|${Math.round(paddleDeg * 10)}${prizeMotion}`;
+      const sig = `${Math.round(clawX * 10)}|${Math.round(clawD * 10)}|${Math.round(hoistY * 10)}|${Math.round(clawY * 10)}|${Math.round(beltSlack * 10)}|${Math.round(gripE * 20)}|${Math.round(swingX * 10)}|${Math.round(swingD * 10)}|${Math.round(paddleDeg * 10)}${prizeMotion}`;
       if (sig !== lastSig) {
         lastSig = sig;
         rtx.markDirty("scene");
@@ -1161,9 +1186,10 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       followClawPov = k === "7";
       const curX = xBase + (latestState?.x ?? 123);
       const curD = dBase + (latestState?.d ?? 121);
-      const curYoke = yokeHomeZ - (latestState?.y ?? 0);
+      const curYoke = yokeHomeZ - (latestState?.claw_y ?? latestState?.y ?? 0);
 
-      const clawPos = new THREE.Vector3(...cadToThree(curX, curD, curYoke - 95));
+      // Heroic 3/4 Claw framing: T8x2 leadscrew, plum coupler, twin hoist belts (+slack bow) & pile contact
+      const clawPos = new THREE.Vector3(...cadToThree(curX + 5, curD, curYoke - 76));
       const lcdPos = new THREE.Vector3(...cadToThree(lcdAnchor[0], lcdAnchor[1], lcdAnchor[2]));
       // Macro gantry gear view tracks live carriage spool/outrigger/pulleys/V-wheels!
       const gearTarget = new THREE.Vector3(...cadToThree(curX - 6, curD + 16, 560));
@@ -1175,7 +1201,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       const presets = {
         "0": { pos: [5.65, 5.40, 11.5], target: [-0.60, 2.60, 0.10] },
         "1": { pos: [5.65, 5.40, 11.5], target: [-0.60, 2.60, 0.10] },
-        "2": { pos: [clawPos.x + 1.75, clawPos.y + 0.45, clawPos.z + 2.35], target: [clawPos.x, clawPos.y, clawPos.z] },
+        "2": { pos: [clawPos.x + 1.95, clawPos.y + 0.38, clawPos.z + 3.05], target: [clawPos.x, clawPos.y, clawPos.z] },
         "3": { pos: [lcdPos.x + 0.30, lcdPos.y + 0.92, lcdPos.z + 1.55], target: [lcdPos.x, lcdPos.y, lcdPos.z] },
         "4": { pos: [0.0, 9.8, 0.75], target: [-0.50, 0.8, 0.0] },
         "5": { pos: [-1.7, 1.35, 3.8], target: [-0.45, 0.36, -0.35] },

@@ -53,8 +53,8 @@ MACHINE_CENTER_CAD = [215.0, 215.0, 0.0]
 
 TRAVEL_X_MAX = 246.0
 TRAVEL_D_MAX = 255.0
-TRAVEL_Y_MAX = 195.0
-TRAVEL_E_MAX = 8.4
+TRAVEL_Y_MAX = 220.0
+TRAVEL_E_MAX = 8.8
 
 # Runtime coordinate mapping aligned with necroclaw_machine.py & STEP home reference
 CLAW_X_BASE = 92.0
@@ -445,7 +445,7 @@ _PART_SPECS: dict[str, dict[str, Any]] = {
         "instances": [
             {"pos_mm": [0.0, -5.319, 4.8], "rot_deg": [0.0, 0.0, 0.0], "parent": "nut_carrier"},
         ],
-        "notes": "Exact STEP Z=[353.19..369.99], extErr=0.00mm. Moves +e UP along T8x8 leadscrew to close fingers.",
+        "notes": "Exact STEP Z=[353.19..369.99], extErr=0.00mm. Moves +e UP along T8x2 leadscrew to close fingers.",
     },
     "claw-finger.stl": {
         "group": "claw",
@@ -457,7 +457,7 @@ _PART_SPECS: dict[str, dict[str, Any]] = {
             {"pos_mm": [0.0, 8.772, -36.483], "rot_deg": [0.0, -90.0, 0.0], "parent": "finger_1", "azimuth_deg": 120.0},
             {"pos_mm": [0.0, 8.772, -36.483], "rot_deg": [0.0, -90.0, 0.0], "parent": "finger_2", "azimuth_deg": 240.0},
         ],
-        "notes": "3x curved fingers mounted at exact M3 pivot bore (r=32.864, z=341.362). Rotated by 2D 4-bar linkage solver around local radial tangent (0 -> 34.2 deg closing as e goes 0 -> 8.4 mm).",
+        "notes": "3x curved fingers mounted at exact M3 pivot bore (r=32.864, z=341.362). Rotated by 2D 4-bar linkage solver around local radial tangent (0 -> 36.01 deg closing as e goes 0 -> 8.8 mm).",
     },
     "claw-link.stl": {
         "group": "claw",
@@ -707,7 +707,7 @@ def _build_hardware_kinematics() -> dict[str, Any]:
             "center_mm": [215.0, 185.0, 366.9],
             "length_mm": 54.0,
             "diameter_mm": 8.0,
-            "lead_mm": 8.0,
+            "lead_mm": 2.0,
             "z_min_mm": 342.0,
             "z_max_mm": 396.0,
             "parent": "claw_body",
@@ -904,7 +904,7 @@ def _build_manifest() -> dict[str, Any]:
                 "finger_angles_deg": [0.0, 120.0, 240.0],
                 "nut_travel_closes_up": True,
                 "e_max_mm": TRAVEL_E_MAX,
-                "finger_closed_swing_deg": 34.21,
+                "finger_closed_swing_deg": 36.01,
             },
         },
         "coordinate_system": {
@@ -937,11 +937,11 @@ def _build_manifest() -> dict[str, Any]:
                 "gantry_z_mm": GANTRY_Z,
                 "yoke_home_top_z_mm": CLAW_YOKE_HOME_TOP_Z,
                 "finger_open_deg": 0.0,
-                "finger_closed_deg": 34.21,
+                "finger_closed_deg": 36.01,
                 "spool_radius_mm": 18.0,
                 "pulley_pitch_radius_mm": 6.3662,
                 "wheel_rolling_radius_mm": 10.5,
-                "leadscrew_lead_mm": 8.0,
+                "leadscrew_lead_mm": 2.0,
                 "finger_pivot_radius_mm": 32.864,
                 "finger_count": 3,
                 "link_length_mm": 20.0,

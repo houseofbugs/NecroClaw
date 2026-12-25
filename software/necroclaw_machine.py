@@ -33,8 +33,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 # --- Constants matching firmware/ezboard-stm32/include/ezboard_pins.h ---
 X_MAX_MM = 246.0
 D_MAX_MM = 255.0
-Y_MAX_MM = 195.0
-E_MAX_MM = 8.4
+Y_MAX_MM = 220.0
+E_MAX_MM = 8.8
 CHUTE_KEEP_X = 160.0
 CHUTE_KEEP_D = 140.0
 FRONT_MIN_D = 10.0
@@ -56,10 +56,14 @@ GRAVITY_MM_S2 = 9810.0
 HOIST_SPOOL_RADIUS_MM = 18.0
 GT2_PULLEY_PITCH_RADIUS_MM = 6.3661977
 VWHEEL_RADIUS_MM = 10.5
-LEADSCREW_LEAD_MM = 8.0
-SWING_CLAMP_DEG = 10.0
+LEADSCREW_LEAD_MM = 2.0
+SWING_CLAMP_DEG = 18.0
 PADDLE_MAX_DEG = 38.0
 CLAW_HOLD_DROP_MM = 98.0
+HOIST_LOWER_SPEED_MM_S = 68.0
+HOIST_LIFT_SPEED_MM_S = 58.0
+BELT_SLACK_STOP_MM = 14.0
+CLAW_MASS_REL = 4.2
 PRIZE_RESTITUTION = 0.24
 CHUTE_RAMP_D_MIN = 12.0
 CHUTE_RAMP_D_MAX = 125.0
@@ -75,7 +79,7 @@ HERO_PRIZE_KINDS = (
     "trophy",
 )
 
-# Exact 4-bar claw linkage & swept inner-scoop finger capsules (from cad/claw-machine.step & claw-finger.stl)
+# Exact 4-bar claw linkage & 5 slender STL-accurate finger capsules (from cad/claw-machine.step & claw-finger.stl)
 CLAW_NUT_CLEVIS_R = 16.648
 CLAW_NUT_CLEVIS_Z_REL = -103.21
 CLAW_FINGER_PIVOT_R = 32.864
@@ -87,22 +91,160 @@ CLAW_LINK_LEN = 20.0
 CLAW_FINGER_AZIMUTHS_RAD = (0.0, 2.0 * math.pi / 3.0, 4.0 * math.pi / 3.0)
 CLAW_HUB_LOCAL = (0.0, 0.0, -138.0)
 CLAW_HUB_RADIUS = 20.0
-CLAW_FINGER_CAP_RADIUS = 5.6
-# (p0, p1, r_cap) — radii match measured claw-finger.stl blade widths (13.6..19.2 mm wide curved scoops!)
+CLAW_CAGE_FLOOR_LOCAL = (0.0, 0.0, -124.0)
+CLAW_CAGE_FLOOR_RADIUS = 20.0
+CLAW_FINGER_CAP_RADIUS = 3.5
+# 5 slender STL-accurate capsules per finger matched to claw-finger.stl
 CLAW_FINGER_SEGMENTS = (
-    ((0.0, 14.0, -12.0), (0.0, 26.5, -34.0), 4.6),
-    ((0.0, 26.5, -34.0), (0.0, 28.0, -54.0), 6.8),
-    ((0.0, 28.0, -54.0), (0.0, 23.5, -67.0), 6.8),
-    ((0.0, 23.5, -67.0), (0.0, 19.8, -76.5), 5.2),
+    ((0.0, 14.5, -6.0), (0.0, 24.5, -22.0), 3.6),
+    ((0.0, 24.5, -22.0), (0.0, 30.2, -38.0), 3.5),
+    ((0.0, 30.2, -38.0), (0.0, 29.8, -54.0), 3.4),
+    ((0.0, 29.8, -54.0), (0.0, 25.4, -67.0), 3.2),
+    ((0.0, 25.4, -67.0), (0.0, 21.2, -76.2), 2.6),
 )
 PRIZE_MU_BY_KIND = {
-    "zombie_duck": 0.78,
+    "zombie_duck": 0.80,
     "mystery_cube": 0.76,
     "silk_spool": 0.74,
-    "trophy": 0.68,
+    "trophy": 0.65,
     "gachapon": 0.62,
-    "chrome_skull": 0.58,
+    "chrome_skull": 0.52,
 }
+# Compound local multi-sphere 3D colliders per prize kind: (lx, ly, lz, r_frac) scaled by prize.radius
+# Matched to hardware_twin.js hero prize meshes with balanced upright bases
+PRIZE_SHAPES_BY_KIND: dict[str, dict] = {
+    "gachapon": {
+        "mass": 0.88,
+        "mu": 0.62,
+        "spheres": (
+            (0.0, 0.0, 0.0, 1.00),
+        ),
+    },
+    "chrome_skull": {
+        "mass": 1.28,
+        "mu": 0.52,
+        "spheres": (
+            (0.0, 0.00, 0.16, 0.82),
+            (0.0, -0.18, -0.38, 0.62),
+            (0.0, 0.22, -0.34, 0.58),
+            (-0.34, -0.12, -0.14, 0.50),
+            (0.34, -0.12, -0.14, 0.50),
+        ),
+    },
+    "silk_spool": {
+        "mass": 1.06,
+        "mu": 0.74,
+        "spheres": (
+            (0.0, 0.0, 0.0, 0.86),
+            (0.48, 0.0, 0.28, 0.46),
+            (-0.48, 0.0, 0.28, 0.46),
+            (0.0, 0.48, 0.28, 0.46),
+            (0.0, -0.48, 0.28, 0.46),
+            (0.48, 0.0, -0.28, 0.46),
+            (-0.48, 0.0, -0.28, 0.46),
+            (0.0, 0.48, -0.28, 0.46),
+            (0.0, -0.48, -0.28, 0.46),
+        ),
+    },
+    "zombie_duck": {
+        "mass": 0.90,
+        "mu": 0.80,
+        "spheres": (
+            (0.0, 0.00, -0.14, 0.88),
+            (0.0, 0.42, -0.20, 0.56),
+            (-0.46, 0.02, -0.14, 0.46),
+            (0.46, 0.02, -0.14, 0.46),
+            (0.0, -0.22, 0.44, 0.54),
+        ),
+    },
+    "mystery_cube": {
+        "mass": 1.16,
+        "mu": 0.76,
+        "spheres": (
+            (0.0, 0.0, 0.0, 0.74),
+            (0.32, 0.32, 0.32, 0.39),
+            (0.32, 0.32, -0.32, 0.39),
+            (0.32, -0.32, 0.32, 0.39),
+            (0.32, -0.32, -0.32, 0.39),
+            (-0.32, 0.32, 0.32, 0.39),
+            (-0.32, 0.32, -0.32, 0.39),
+            (-0.32, -0.32, 0.32, 0.39),
+            (-0.32, -0.32, -0.32, 0.39),
+        ),
+    },
+    "trophy": {
+        "mass": 1.22,
+        "mu": 0.65,
+        "spheres": (
+            (0.24, 0.24, -0.56, 0.44),
+            (0.24, -0.24, -0.56, 0.44),
+            (-0.24, 0.24, -0.56, 0.44),
+            (-0.24, -0.24, -0.56, 0.44),
+            (0.0, 0.0, -0.06, 0.64),
+            (0.0, 0.0, 0.36, 0.64),
+        ),
+    },
+}
+PRIZE_BOUND_FRAC_BY_KIND: dict[str, float] = {
+    k: max(math.sqrt(lx * lx + ly * ly + lz * lz) + rf for lx, ly, lz, rf in spec["spheres"])
+    for k, spec in PRIZE_SHAPES_BY_KIND.items()
+}
+
+
+def _euler_xyz_matrix(rx: float, ry: float, rz: float) -> tuple[float, float, float, float, float, float, float, float, float]:
+    """Intrinsic uppercase 'XYZ' Euler rotation matrix R = Rx(rx) * Ry(ry) * Rz(rz)."""
+    cx, sx = math.cos(rx), math.sin(rx)
+    cy, sy = math.cos(ry), math.sin(ry)
+    cz, sz = math.cos(rz), math.sin(rz)
+    return (
+        cy * cz,
+        -cy * sz,
+        sy,
+        sx * sy * cz + cx * sz,
+        -sx * sy * sz + cx * cz,
+        -sx * cy,
+        -cx * sy * cz + sx * sz,
+        cx * sy * sz + sx * cz,
+        cx * cy,
+    )
+
+
+def get_prize_shape_spec(kind: str) -> dict:
+    return PRIZE_SHAPES_BY_KIND.get(kind, PRIZE_SHAPES_BY_KIND["gachapon"])
+
+
+def _prize_world_spheres(pr: "Prize") -> list[tuple[float, float, float, float, float, float, float]]:
+    """Return [(sx, sy, sz, sr, ox_w, oy_w, oz_w), ...] in CAD world mm for a compound prize."""
+    spec = get_prize_shape_spec(pr.kind)
+    spheres = spec["spheres"]
+    wx = CLAW_OFFSET_X + pr.x
+    wd = CLAW_OFFSET_D + pr.d
+    wz = pr.z if pr.z is not None else (DECK_TOP_Z + pr.radius)
+    r = pr.radius
+    if len(spheres) == 1 and spheres[0][0] == 0.0 and spheres[0][1] == 0.0 and spheres[0][2] == 0.0:
+        return [(wx, wd, wz, r * spheres[0][3], 0.0, 0.0, 0.0)]
+    r00, r01, r02, r10, r11, r12, r20, r21, r22 = _euler_xyz_matrix(pr.rx, pr.ry, pr.rz)
+    out: list[tuple[float, float, float, float, float, float, float]] = []
+    for lx_f, ly_f, lz_f, rf in spheres:
+        lx, ly, lz = lx_f * r, ly_f * r, lz_f * r
+        ox_w = r00 * lx + r01 * ly + r02 * lz
+        oy_w = r10 * lx + r11 * ly + r12 * lz
+        oz_w = r20 * lx + r21 * ly + r22 * lz
+        out.append((wx + ox_w, wd + oy_w, wz + oz_w, rf * r, ox_w, oy_w, oz_w))
+    return out
+
+
+def _prize_min_local_z(kind: str, radius: float, rx: float = 0.0, ry: float = 0.0, rz: float = 0.0) -> float:
+    """Return lowest local Z extent (negative mm) of a compound prize at orientation (rx, ry, rz)."""
+    spec = get_prize_shape_spec(kind)
+    r00, r01, r02, r10, r11, r12, r20, r21, r22 = _euler_xyz_matrix(rx, ry, rz)
+    min_z = 0.0
+    for lx_f, ly_f, lz_f, rf in spec["spheres"]:
+        oz_w = (r20 * lx_f + r21 * ly_f + r22 * lz_f) * radius
+        low = oz_w - rf * radius
+        if low < min_z:
+            min_z = low
+    return min_z
 
 
 def solve_claw_linkage_angle(e: float) -> float:
@@ -493,10 +635,15 @@ class Prize:
     wrz: float = 0.0
     falling: bool = False
     kind: str = "gachapon"
+    _finger_last_t: list = field(default_factory=lambda: [-10.0, -10.0, -10.0], repr=False)
+    _peak_fingers: int = field(default=0, repr=False)
+    _peak_r_off: float = field(default=0.0, repr=False)
+    _first_touch_off: float = field(default=-1.0, repr=False)
 
     def __post_init__(self) -> None:
         if self.z is None:
-            self.z = DECK_TOP_Z + self.radius
+            min_lz = _prize_min_local_z(self.kind, self.radius, self.rx, self.ry, self.rz)
+            self.z = DECK_TOP_Z - min_lz
 
 
 MENU_ITEMS = [
@@ -508,6 +655,7 @@ MENU_ITEMS = [
     "JOG HOIST (MM)",
     "GRIP CURRENT",
     "DROP DEPTH",
+    "GRIP MODE",
     "BEEPER MUTE",
     "DISARM",
 ]
@@ -536,11 +684,22 @@ class NecroClawMachine:
     armed: bool = True
 
     # Config
-    drop_mm: float = 194.0
+    drop_mm: float = 216.0
     grip_ma: int = 450
     step_mm: float = 20.0
     turn_seconds: int = 45
     buzzer_muted: bool = False
+    arcade_hold_drop: bool = True
+
+    # Physical claw vertical state (decoupled from hoist spool payout `self.y`)
+    claw_y: float = 0.0
+    _claw_vy: float = 0.0
+    belt_slack_mm: float = 0.0
+    y_lift_start: float = 0.0
+    grip_stage: str = "IDLE"  # IDLE, PEAK, HOLD, OPEN
+    _arcade_hold_logged: bool = False
+    _filt_pinch: float = 0.0
+    _stall_accum: float = 0.0
 
     # Game & LCD state
     hud_mode: str = "BOOT"  # BOOT, ATTRACT, PLAY, WIN, MISS, FAULT, MENU
@@ -686,8 +845,9 @@ class NecroClawMachine:
                     px = min(max(x + self.rng.uniform(-7, 7), 8.0), X_MAX_MM - 8.0)
                     pd = min(max(d + self.rng.uniform(-7, 7), FRONT_MIN_D + 14.0), D_MAX_MM - 8.0)
                     radius = 16.0
-                    pz = self._surface_z_at(px, pd) + radius
                     kind = HERO_PRIZE_KINDS[(pid - 1) % len(HERO_PRIZE_KINDS)]
+                    rz_init = self.rng.uniform(-math.pi, math.pi)
+                    pz = self._surface_z_at(px, pd) - _prize_min_local_z(kind, radius, 0.0, 0.0, rz_init)
                     self.prizes.append(
                         Prize(
                             pid=pid,
@@ -701,7 +861,7 @@ class NecroClawMachine:
                             vd=0.0,
                             rx=0.0,
                             ry=0.0,
-                            rz=self.rng.uniform(-math.pi, math.pi),
+                            rz=rz_init,
                             falling=False,
                             kind=kind,
                         )
@@ -840,6 +1000,16 @@ class NecroClawMachine:
         self._grip_stall_hit = False
         self._lower_blocked = False
         self._release_active = False
+        self._arcade_hold_logged = False
+        self._filt_pinch = 0.0
+        self._stall_accum = 0.0
+        self.y_lift_start = 0.0
+        self.grip_stage = "IDLE"
+        for pr in self.prizes:
+            pr._peak_fingers = 0
+            pr._peak_r_off = 0.0
+            pr._first_touch_off = -1.0
+            pr._finger_last_t = [-10.0, -10.0, -10.0]
         self.game_mode = "DROPPING"
         self.drop_phase = "LOWERING"
         self.ty = min(max(self.drop_mm, 20.0), Y_MAX_MM)
@@ -855,12 +1025,20 @@ class NecroClawMachine:
             self.win_armed = False
             self.win_latched = False
             self.drop_phase = "IDLE"
+            self.grip_stage = "IDLE"
+            self._arcade_hold_logged = False
+            self._filt_pinch = 0.0
+            self._stall_accum = 0.0
             self.game_mode = "ATTRACT"
             self.hud_mode = "ATTRACT"
             self.player = ""
             self.x = self.tx = 0.0
             self.d = self.td = 0.0
             self.y = self.ty = 0.0
+            self.claw_y = 0.0
+            self._claw_vy = 0.0
+            self.belt_slack_mm = 0.0
+            self.y_lift_start = 0.0
             self.e = self.te = 0.0
             self.swing_x = 0.0
             self.swing_d = 0.0
@@ -868,6 +1046,8 @@ class NecroClawMachine:
             self._swing_vd = 0.0
             self._prev_vx = 0.0
             self._prev_vd = 0.0
+            self._prev_y_vel = 0.0
+            self._prev_e_vel = 0.0
             self._vx_cmd = 0.0
             self._vd_cmd = 0.0
             self.spool_rad = 0.0
@@ -885,6 +1065,9 @@ class NecroClawMachine:
             self.win_armed = False
             self.win_latched = False
             self.drop_phase = "IDLE"
+            self.grip_stage = "IDLE"
+            self._claw_vy = 0.0
+            self.belt_slack_mm = max(0.0, self.y - self.claw_y)
             self.tx, self.td, self.ty, self.te = self.x, self.d, self.y, self.e
             self.game_mode = "FAULT"
             self.hud_mode = "FAULT"
@@ -1028,6 +1211,9 @@ class NecroClawMachine:
                 self.d = self.td = min(max(self.d + delta * 5.0, 0.0), D_MAX_MM)
             elif self.menu_idx == 5:
                 self.y = self.ty = min(max(self.y + delta * 5.0, 0.0), Y_MAX_MM)
+                if self.claw_y > self.y:
+                    self.claw_y = self.y
+                self.belt_slack_mm = max(0.0, self.y - self.claw_y)
             elif self.menu_idx == 6:
                 self.grip_ma = min(max(self.grip_ma + delta * 25, 250), 950)
             elif self.menu_idx == 7:
@@ -1055,8 +1241,11 @@ class NecroClawMachine:
             elif self.menu_idx in (3, 4, 5, 6, 7):
                 self.menu_editing = True
             elif self.menu_idx == 8:
-                self.buzzer_muted = not self.buzzer_muted
+                self.arcade_hold_drop = not self.arcade_hold_drop
+                self.log_uart(f"ESP32> GRIP MODE={'ARCADE' if self.arcade_hold_drop else 'HONEST'}")
             elif self.menu_idx == 9:
+                self.buzzer_muted = not self.buzzer_muted
+            elif self.menu_idx == 10:
                 self.armed = False
                 self.emergency_stop()
 
@@ -1123,10 +1312,10 @@ class NecroClawMachine:
         self.log_uart("ESP32> MISS")
 
     def _build_claw_capsules_world(self) -> tuple[tuple[float, float, float], list[tuple[int, tuple[float, float, float], tuple[float, float, float], float]]]:
-        """Return (hub_world_pos, [(finger_idx, a_world, b_world, radius), ...]) in CAD mm."""
+        """Return (hub_world_pos, [(finger_idx, a_world, b_world, radius), ...]) in CAD mm at `self.claw_y`."""
         ox = CLAW_OFFSET_X + self.x
         od = CLAW_OFFSET_D + self.d
-        oz = YOKE_HOME_TOP_Z - self.y
+        oz = YOKE_HOME_TOP_Z - self.claw_y
 
         # Match scene3d.js clawPivotGroup: rotation.order = "YXZ", ry = swing_x, rx = -swing_d
         cy = math.cos(math.radians(self.swing_x))
@@ -1176,6 +1365,44 @@ class NecroClawMachine:
                 ))
         return hub_w, caps
 
+    def _claw_deck_contact(
+        self,
+        hub_w: tuple[float, float, float],
+        caps: list[tuple[int, tuple[float, float, float], tuple[float, float, float], float]],
+    ) -> tuple[float, float, float, float]:
+        """Compute (max_pen, deck_up_force, deck_tau_x, deck_tau_y) for 3-finger tips + cage/hub against deck/chute."""
+        ox = CLAW_OFFSET_X + self.x
+        od = CLAW_OFFSET_D + self.d
+        max_pen = 0.0
+        deck_up_force = 0.0
+        deck_tau_x = 0.0
+        deck_tau_y = 0.0
+
+        # Check hub/cage floor
+        h_surf = self._surface_z_at_world(hub_w[0], hub_w[1])
+        h_pen = (h_surf + CLAW_HUB_RADIUS) - hub_w[2]
+        if h_pen > 0.0:
+            max_pen = max(max_pen, h_pen)
+            fz = 52000.0 * h_pen + max(0.0, self._claw_vy) * 420.0
+            deck_up_force += fz
+            deck_tau_y += -(hub_w[0] - ox) * fz
+            deck_tau_x += (hub_w[1] - od) * fz
+
+        # Check all finger capsule endpoints (5 slender capsules x 3 fingers)
+        for _fi, a_pt, b_pt, r_seg in caps:
+            for pt in (a_pt, b_pt):
+                surf = self._surface_z_at_world(pt[0], pt[1])
+                pen = (surf + r_seg) - pt[2]
+                if pen > 0.0:
+                    if pen > max_pen:
+                        max_pen = pen
+                    fz = 48000.0 * pen + max(0.0, self._claw_vy) * 380.0
+                    deck_up_force += fz
+                    deck_tau_y += -(pt[0] - ox) * fz
+                    deck_tau_x += (pt[1] - od) * fz
+
+        return max_pen, deck_up_force, deck_tau_x, deck_tau_y
+
     def _step_prizes_and_claw_contacts(
         self,
         sub_dt: float,
@@ -1184,28 +1411,56 @@ class NecroClawMachine:
         claw_vy: float,
         claw_ve: float,
         interact_claw: bool,
-    ) -> tuple[bool, float, float, bool]:
-        """Single 240 Hz rigid-body sub-step for prize gravity, claw capsule contact, pile & chute walls.
+        hub_w: tuple[float, float, float] | None = None,
+        caps: list[tuple[int, tuple[float, float, float], tuple[float, float, float], float]] | None = None,
+    ) -> tuple[bool, float, float, bool, float, float, float]:
+        """Single 240 Hz rigid-body sub-step for compound prizes, 5-capsule fingers, StallGuard, arcade backdrive & chute.
 
-        Returns `(paddle_struck, upward_claw_force, max_pinch_force, grip_stalled)`.
+        Returns `(paddle_struck, upward_claw_force, max_pinch_force, grip_stalled, hold_backdrive_rate, claw_tau_x, claw_tau_y)`.
         """
         paddle_struck = False
         upward_claw_force = 0.0
         grip_stalled = False
         max_pinch_force = 0.0
-        grip_scale = max(0.35, min(2.2, self.grip_ma / 450.0))
-        stall_thresh = 42000.0 * grip_scale
+        hold_backdrive_rate = 0.0
+        claw_tau_x = 0.0
+        claw_tau_y = 0.0
+
+        # Stage 1 PEAK current (1.18x) vs Stage 2 HOLD current (0.58x ARCADE / 1.0x HONEST)
+        peak_ma = 1.18 * self.grip_ma
+        hold_ma = (0.58 if self.arcade_hold_drop else 1.0) * self.grip_ma
+        if self.grip_stage == "HOLD":
+            eff_ma = hold_ma
+        elif self.grip_stage == "PEAK":
+            eff_ma = peak_ma
+        else:
+            eff_ma = float(self.grip_ma)
+
+        stall_thresh = 24000.0 * max(0.35, min(2.4, peak_ma / 450.0))
+        hold_capacity = 42000.0 * max(0.25, min(2.4, hold_ma / 450.0))
+        curr_grip_scale = max(0.55, min(1.8, eff_ma / 450.0))
 
         # Precompute world-space claw colliders once per sub-step
-        hub_w, caps = self._build_claw_capsules_world() if interact_claw else ((0.0, 0.0, 0.0), [])
+        if interact_claw:
+            if hub_w is None or caps is None:
+                hub_w, caps = self._build_claw_capsules_world()
+        else:
+            hub_w, caps = (0.0, 0.0, 0.0), []
+
         claw_vz = -claw_vy
         ox = CLAW_OFFSET_X + self.x
         od = CLAW_OFFSET_D + self.d
-        oz = YOKE_HOME_TOP_Z - self.y
+        oz = YOKE_HOME_TOP_Z - self.claw_y
+        # Claw centerline unit axis (-Z local rotated by Ry(swing_x) * Rx(-swing_d))
+        sy_c = math.sin(math.radians(self.swing_x))
+        cy_c = math.cos(math.radians(self.swing_x))
+        sx_c = math.sin(math.radians(-self.swing_d))
+        cx_c = math.cos(math.radians(-self.swing_d))
+        axis_x, axis_y, axis_z = -sy_c * cx_c, sx_c, -cy_c * cx_c  # unit vector pointing DOWN along claw centerline
+
         # Pendulum angular velocity (rad/s) for true rotating basket surface velocity
         om_y = math.radians(self._swing_vx)
         om_x = math.radians(-self._swing_vd)
-        # Approximate tangential inward speed of finger scoop tips as e increases
         finger_close_speed = claw_ve * 5.0
 
         # Ramp geometry (Z 96 at D=125 down to 24 at D=12)
@@ -1215,11 +1470,16 @@ class NecroClawMachine:
         k_n = 35000.0
         c_n = 280.0
 
-        # 1. Gravity + claw capsule contact forces per prize
         active_prizes: list[Prize] = [p for p in self.prizes if not p.won]
         for pr in active_prizes:
+            shape = get_prize_shape_spec(pr.kind)
+            mass = shape["mass"]
+            inv_mass = 1.0 / mass
+            inv_inertia = 1.0 / max(10.0, 0.42 * mass * pr.radius * pr.radius)
+            mu_mat = shape["mu"]
+
             if pr.z is None:
-                pr.z = self._surface_z_at(pr.x, pr.d) + pr.radius
+                pr.z = self._surface_z_at(pr.x, pr.d) - _prize_min_local_z(pr.kind, pr.radius, pr.rx, pr.ry, pr.rz)
 
             # Gravity
             pr.vz -= GRAVITY_MM_S2 * sub_dt
@@ -1227,39 +1487,67 @@ class NecroClawMachine:
             wx = CLAW_OFFSET_X + pr.x
             wd = CLAW_OFFSET_D + pr.d
             wz = pr.z
+            bound_r = PRIZE_BOUND_FRAC_BY_KIND.get(pr.kind, 1.0) * pr.radius
 
             engaged_fingers: set[int] = set()
+            finger_pinch_max: dict[int, float] = {}
             radial_pinch_sum = 0.0
+            spheres_w = _prize_world_spheres(pr)
 
-            if interact_claw:
-                mu = PRIZE_MU_BY_KIND.get(pr.kind, 0.68) * grip_scale
-                # Check hub dome sphere first (bonks prizes out/down when claw lands on top)
-                hdx, hdy, hdz = wx - hub_w[0], wd - hub_w[1], wz - hub_w[2]
-                hdist = math.sqrt(hdx * hdx + hdy * hdy + hdz * hdz)
-                hmin = pr.radius + CLAW_HUB_RADIUS
-                if hdist < hmin:
-                    if hdist < 1e-5:
+            # Broad-phase culling against claw bounding envelope
+            claw_near = (
+                interact_claw
+                and abs(wx - ox) < (92.0 + bound_r)
+                and abs(wd - od) < (92.0 + bound_r)
+                and (oz - 215.0 - bound_r) < wz < (oz - 80.0 + bound_r)
+            )
+
+            if claw_near:
+                mu = mu_mat * min(1.35, max(0.75, curr_grip_scale))
+
+                # 1a. Hub dome sphere contact against compound sub-spheres
+                for sx, sy, sz, sr, ox_w, oy_w, oz_w in spheres_w:
+                    hdx, hdy, hdz = sx - hub_w[0], sy - hub_w[1], sz - hub_w[2]
+                    hmin = sr + CLAW_HUB_RADIUS
+                    hdist_sq = hdx * hdx + hdy * hdy + hdz * hdz
+                    if hdist_sq >= hmin * hmin:
+                        continue
+                    if hdist_sq < 1e-8:
                         nx, ny, nz = 0.0, 0.0, -1.0
                         pen = hmin
                     else:
+                        hdist = math.sqrt(hdist_sq)
                         inv = 1.0 / hdist
                         nx, ny, nz = hdx * inv, hdy * inv, hdz * inv
                         pen = hmin - hdist
-                    vrel_x = pr.vx - claw_vx
-                    vrel_y = pr.vd - claw_vd
-                    vrel_z = pr.vz - claw_vz
+
+                    # Contact point velocity on prize = v_com + omega x r_arm
+                    rax = ox_w - nx * sr
+                    ray = oy_w - ny * sr
+                    raz = oz_w - nz * sr
+                    vpx = pr.vx + (pr.wry * raz - pr.wrz * ray)
+                    vpy = pr.vd + (pr.wrz * rax - pr.wrx * raz)
+                    vpz = pr.vz + (pr.wrx * ray - pr.wry * rax)
+
+                    vrel_x = vpx - claw_vx
+                    vrel_y = vpy - claw_vd
+                    vrel_z = vpz - claw_vz
                     vn = vrel_x * nx + vrel_y * ny + vrel_z * nz
                     fn = max(0.0, k_n * pen - c_n * vn)
                     if fn > 0.0:
-                        pr.vx += nx * fn * sub_dt
-                        pr.vd += ny * fn * sub_dt
-                        pr.vz += nz * fn * sub_dt
-                        if nz < 0.0:
-                            upward_claw_force += (-nz) * fn
-                        # Subtle reaction tilt into claw pendulum
-                        self._swing_vx = max(-45.0, min(45.0, self._swing_vx - nx * fn * sub_dt * 0.0045))
-                        self._swing_vd = max(-45.0, min(45.0, self._swing_vd - ny * fn * sub_dt * 0.0045))
-                    # Hard positional push-out fraction to prevent hub tunneling
+                        fx, fy, fz = nx * fn, ny * fn, nz * fn
+                        pr.vx += fx * inv_mass * sub_dt
+                        pr.vd += fy * inv_mass * sub_dt
+                        pr.vz += fz * inv_mass * sub_dt
+                        # Angular impulse torque on prize
+                        pr.wrx += (ray * fz - raz * fy) * inv_inertia * sub_dt
+                        pr.wry += (raz * fx - rax * fz) * inv_inertia * sub_dt
+                        pr.wrz += (rax * fy - ray * fx) * inv_inertia * sub_dt
+                        upward_claw_force += (-nz) * fn
+                        # 3D reaction tilt torque on claw about yoke pivot
+                        rhx, rhy, rhz = hub_w[0] - ox, hub_w[1] - od, hub_w[2] - oz
+                        claw_tau_x += rhy * (-fz) - rhz * (-fy)
+                        claw_tau_y += rhz * (-fx) - rhx * (-fz)
                     if pen > 0.5:
                         corr = (pen - 0.5) * 0.35
                         pr.x += nx * corr
@@ -1268,104 +1556,212 @@ class NecroClawMachine:
                         wx = CLAW_OFFSET_X + pr.x
                         wd = CLAW_OFFSET_D + pr.d
                         wz = pr.z
+                        spheres_w = _prize_world_spheres(pr)
+                        break
 
-                # Check all 12 swept inner-scoop finger capsules
+                # 1b. All 15 slender STL-accurate finger capsules against compound sub-spheres
                 for fi, a_pt, b_pt, r_cap in caps:
-                    cx, cy, cz = _closest_point_on_segment(
-                        wx, wd, wz,
-                        a_pt[0], a_pt[1], a_pt[2],
-                        b_pt[0], b_pt[1], b_pt[2],
-                    )
-                    dx, dy, dz = wx - cx, wd - cy, wz - cz
-                    dist_sq = dx * dx + dy * dy + dz * dz
-                    min_d = pr.radius + r_cap
-                    if dist_sq >= min_d * min_d:
+                    # Quick capsule-to-prize bounding check
+                    mx_c = 0.5 * (a_pt[0] + b_pt[0])
+                    my_c = 0.5 * (a_pt[1] + b_pt[1])
+                    mz_c = 0.5 * (a_pt[2] + b_pt[2])
+                    cap_half_bound = 14.0 + r_cap + bound_r
+                    if (
+                        abs(wx - mx_c) > cap_half_bound
+                        or abs(wd - my_c) > cap_half_bound
+                        or abs(wz - mz_c) > cap_half_bound
+                    ):
                         continue
-                    if dist_sq < 1e-8:
-                        rx_v, ry_v = wx - ox, wd - od
-                        rlen = math.hypot(rx_v, ry_v) or 1.0
-                        nx, ny, nz = -rx_v / rlen, -ry_v / rlen, 0.0
-                        pen = min_d
-                    else:
-                        dist = math.sqrt(dist_sq)
-                        inv = 1.0 / dist
-                        nx, ny, nz = dx * inv, dy * inv, dz * inv
-                        pen = min_d - dist
 
-                    # Local finger surface velocity = carriage + hoist + pendulum swing (omega x r) + closing sweep
-                    rcx, rcy, rcz = cx - ox, cy - od, cz - oz
-                    rlen = math.hypot(rcx, rcy) or 1.0
-                    sw_vx = om_y * rcz
-                    sw_vy = -om_x * rcz
-                    sw_vz = om_x * rcy - om_y * rcx
-                    f_vx = claw_vx + sw_vx - (rcx / rlen) * finger_close_speed
-                    f_vy = claw_vd + sw_vy - (rcy / rlen) * finger_close_speed
-                    f_vz = claw_vz + sw_vz
+                    for sx, sy, sz, sr, ox_w, oy_w, oz_w in spheres_w:
+                        cx, cy, cz = _closest_point_on_segment(
+                            sx, sy, sz,
+                            a_pt[0], a_pt[1], a_pt[2],
+                            b_pt[0], b_pt[1], b_pt[2],
+                        )
+                        dx, dy, dz = sx - cx, sy - cy, sz - cz
+                        dist_sq = dx * dx + dy * dy + dz * dz
+                        min_d = sr + r_cap
+                        if dist_sq >= min_d * min_d:
+                            continue
+                        if dist_sq < 1e-8:
+                            rx_v, ry_v = sx - ox, sy - od
+                            rlen = math.hypot(rx_v, ry_v) or 1.0
+                            nx, ny, nz = -rx_v / rlen, -ry_v / rlen, 0.0
+                            pen = min_d
+                        else:
+                            dist = math.sqrt(dist_sq)
+                            inv = 1.0 / dist
+                            nx, ny, nz = dx * inv, dy * inv, dz * inv
+                            pen = min_d - dist
 
-                    vrel_x = pr.vx - f_vx
-                    vrel_y = pr.vd - f_vy
-                    vrel_z = pr.vz - f_vz
-                    vn = vrel_x * nx + vrel_y * ny + vrel_z * nz
-                    fn = max(0.0, k_n * pen - c_n * vn)
+                        # Local finger surface velocity = carriage + claw_vy + pendulum swing (omega x r) + closing sweep
+                        rcx, rcy, rcz = cx - ox, cy - od, cz - oz
+                        rlen = math.hypot(rcx, rcy) or 1.0
+                        sw_vx = om_y * rcz
+                        sw_vy = -om_x * rcz
+                        sw_vz = om_x * rcy - om_y * rcx
+                        f_vx = claw_vx + sw_vx - (rcx / rlen) * finger_close_speed
+                        f_vy = claw_vd + sw_vy - (rcy / rlen) * finger_close_speed
+                        f_vz = claw_vz + sw_vz
 
-                    if fn > 0.0:
-                        engaged_fingers.add(fi)
-                        # Accumulate radial inward pinch component for StallGuard
-                        inward = -(nx * (rcx / rlen) + ny * (rcy / rlen))
-                        if inward > 0.0:
-                            radial_pinch_sum += fn * inward
-                        if nz < 0.0:
+                        rax = ox_w - nx * sr
+                        ray = oy_w - ny * sr
+                        raz = oz_w - nz * sr
+                        vpx = pr.vx + (pr.wry * raz - pr.wrz * ray)
+                        vpy = pr.vd + (pr.wrz * rax - pr.wrx * raz)
+                        vpz = pr.vz + (pr.wrx * ray - pr.wry * rax)
+
+                        vrel_x = vpx - f_vx
+                        vrel_y = vpy - f_vy
+                        vrel_z = vpz - f_vz
+                        vn = vrel_x * nx + vrel_y * ny + vrel_z * nz
+                        fn = max(0.0, k_n * pen - c_n * vn)
+
+                        if fn > 0.0:
+                            engaged_fingers.add(fi)
+                            pr._finger_last_t[fi] = self.sim_time
+                            inward = -(nx * (rcx / rlen) + ny * (rcy / rlen))
+                            # TMC2209 motor load opposes both radial pinch and curved-scoop lifting wedge
+                            load_proj = max(0.0, inward) + 0.55 * max(0.0, nz)
+                            if load_proj > 0.0:
+                                p_val = fn * load_proj
+                                if p_val > finger_pinch_max.get(fi, 0.0):
+                                    finger_pinch_max[fi] = p_val
                             upward_claw_force += (-nz) * fn
 
-                        pr.vx += nx * fn * sub_dt
-                        pr.vd += ny * fn * sub_dt
-                        pr.vz += nz * fn * sub_dt
+                            fx, fy, fz = nx * fn, ny * fn, nz * fn
+                            pr.vx += fx * inv_mass * sub_dt
+                            pr.vd += fy * inv_mass * sub_dt
+                            pr.vz += fz * inv_mass * sub_dt
 
-                        # Coulomb friction opposing tangential slip (gives cradle lift + realistic slip!)
-                        vt_x = vrel_x - vn * nx
-                        vt_y = vrel_y - vn * ny
-                        vt_z = vrel_z - vn * nz
-                        vt_len = math.sqrt(vt_x * vt_x + vt_y * vt_y + vt_z * vt_z)
-                        if vt_len > 1e-4:
-                            f_fric_max = mu * fn
-                            # Viscous-clamped Coulomb impulse so velocity never reverses spuriously
-                            dv_fric = min(f_fric_max * sub_dt, vt_len * 0.72)
-                            tx, ty, tz = vt_x / vt_len, vt_y / vt_len, vt_z / vt_len
-                            pr.vx -= tx * dv_fric
-                            pr.vd -= ty * dv_fric
-                            pr.vz -= tz * dv_fric
-                            # Subtle rotational torque from tangential drag
-                            spin_k = 0.015 / max(1.0, pr.radius)
-                            pr.wrx += (ny * tz - nz * ty) * dv_fric * spin_k
-                            pr.wry += (nz * tx - nx * tz) * dv_fric * spin_k
-                            pr.wrz += (nx * ty - ny * tx) * dv_fric * spin_k
+                            # Coulomb friction opposing tangential slip
+                            vt_x = vrel_x - vn * nx
+                            vt_y = vrel_y - vn * ny
+                            vt_z = vrel_z - vn * nz
+                            vt_len = math.sqrt(vt_x * vt_x + vt_y * vt_y + vt_z * vt_z)
+                            ft_x = ft_y = ft_z = 0.0
+                            if vt_len > 1e-4:
+                                f_fric_max = mu * fn
+                                dv_fric = min(f_fric_max * inv_mass * sub_dt, vt_len * 0.72)
+                                tx, ty, tz = vt_x / vt_len, vt_y / vt_len, vt_z / vt_len
+                                pr.vx -= tx * dv_fric
+                                pr.vd -= ty * dv_fric
+                                pr.vz -= tz * dv_fric
+                                f_eff = (dv_fric / max(1e-6, sub_dt)) * mass
+                                ft_x, ft_y, ft_z = -tx * f_eff, -ty * f_eff, -tz * f_eff
 
-                        # Reaction tilt impulse back into claw pendulum
-                        self._swing_vx = max(-45.0, min(45.0, self._swing_vx - nx * fn * sub_dt * 0.003))
-                        self._swing_vd = max(-45.0, min(45.0, self._swing_vd - ny * fn * sub_dt * 0.003))
+                            # Off-center angular impulse torque on prize (damped to prevent corkscrew chatter)
+                            tot_fx, tot_fy, tot_fz = fx + ft_x, fy + ft_y, fz + ft_z
+                            tq_k = 0.22 * inv_inertia * sub_dt
+                            pr.wrx += (ray * tot_fz - raz * tot_fy) * tq_k
+                            pr.wry += (raz * tot_fx - rax * tot_fz) * tq_k
+                            pr.wrz += (rax * tot_fy - ray * tot_fx) * tq_k
 
-                    # Soft positional projection so heavy sweeps never tunnel straight through prizes
-                    if pen > 1.2:
-                        corr = min(0.8, (pen - 1.2) * 0.28)
-                        pr.x += nx * corr
-                        pr.d += ny * corr
-                        pr.z += nz * corr
-                        wx = CLAW_OFFSET_X + pr.x
-                        wd = CLAW_OFFSET_D + pr.d
-                        wz = pr.z
+                            # 3D reaction tilt torque on claw about yoke pivot
+                            claw_tau_x += rcy * (-fz) - rcz * (-fy)
+                            claw_tau_y += rcz * (-fx) - rcx * (-fz)
 
+                        if pen > 1.0:
+                            corr = min(0.75, (pen - 1.0) * 0.28)
+                            pr.x += nx * corr
+                            pr.d += ny * corr
+                            pr.z += nz * corr
+                            wx = CLAW_OFFSET_X + pr.x
+                            wd = CLAW_OFFSET_D + pr.d
+                            wz = pr.z
+
+                # Count fingers engaged within the last 120 ms (prevents 240 Hz micro-bounce flicker)
+                recent_fingers = sum(1 for t_f in pr._finger_last_t if (self.sim_time - t_f) <= 0.12)
+
+                # Track horizontal eccentricity relative to tilted claw centerline at prize height
+                depth_below = max(0.0, oz - wz)
+                c_ax = ox + axis_x * depth_below
+                c_ad = od + axis_y * depth_below
+                r_off = math.hypot(wx - c_ax, wd - c_ad)
+
+                # Record physical grab quality during Stage 1 PEAK (GRIPPING / SETTLING / early LIFTING)
+                if self.grip_stage == "PEAK" and len(engaged_fingers) >= 1 and pr._first_touch_off < 0.0:
+                    pr._first_touch_off = r_off
+                if self.grip_stage == "PEAK" and recent_fingers >= 2:
+                    if recent_fingers > pr._peak_fingers:
+                        pr._peak_fingers = recent_fingers
+                    if pr._peak_r_off <= 0.0:
+                        pr._peak_r_off = r_off
+                    else:
+                        pr._peak_r_off = pr._peak_r_off * 0.94 + r_off * 0.06
+
+                # Aggregate radial pinch once per finger (no multi-sphere double-counting!)
+                radial_pinch_sum = sum(finger_pinch_max.values())
                 if radial_pinch_sum > max_pinch_force:
                     max_pinch_force = radial_pinch_sum
-                if len(engaged_fingers) >= 2 and radial_pinch_sum >= stall_thresh:
+                if recent_fingers >= 2 and radial_pinch_sum >= stall_thresh:
                     grip_stalled = True
 
-            # Slight air damping for numerical serenity
+                # Damp prize spin when cradled inside engaged fingers
+                if recent_fingers >= 2:
+                    cradle_damp = max(0.0, 1.0 - 12.0 * sub_dt)
+                    pr.wrx *= cradle_damp
+                    pr.wry *= cradle_damp
+                    pr.wrz *= cradle_damp
+
+                # Stage 2 HOLD deterministic Newtonian T8x2 micro-backdrive compliance
+                if (
+                    self.grip_stage == "HOLD"
+                    and recent_fingers >= 2
+                    and self.e > 0.0
+                    and wz > DECK_TOP_Z + pr.radius + 3.0
+                ):
+                    # Low-pass filter sustained pinch force (models rotor + T8x2 inertia, ignores 4ms spikes)
+                    self._filt_pinch = self._filt_pinch * 0.90 + radial_pinch_sum * 0.10
+                    eff_fingers = max(recent_fingers, pr._peak_fingers)
+                    init_off = pr._first_touch_off if pr._first_touch_off >= 0.0 else pr._peak_r_off
+                    grab_ecc = max(pr._peak_r_off, init_off)
+
+                    # Centered 3-finger scoop rests vertically in curved tip basket (near self-locking T8x2 holds!),
+                    # whereas 2-finger pinch or off-center grab wedges outward sharply against reduced 58% hold torque!
+                    if eff_fingers >= 3 and grab_ecc < 7.0 and r_off < 16.5:
+                        wedge_coeff = 0.08
+                        swing_scale = 80.0
+                        min_wedge = 0.0
+                    elif eff_fingers >= 3:
+                        # Off-center grab: asymmetric scoop seating wedges outward in ARCADE 58% hold,
+                        # while HONEST 100% hold torque (42k vs 24.4k) resists backdrive!
+                        wedge_coeff = 0.88 + max(0.0, (grab_ecc - 7.0) / 5.0) * 0.45
+                        swing_scale = 520.0
+                        min_wedge = 27000.0 * mass
+                    else:
+                        # Sloppy 2-finger pinch: high unbalanced wedge load on T8x2 nut
+                        wedge_coeff = 1.75 + (grab_ecc / 6.0) * 0.85
+                        swing_scale = 680.0
+                        min_wedge = 29000.0 * mass
+
+                    slick_factor = 0.66 / max(0.42, mu_mat)
+                    swing_inertia = (
+                        abs(self.swing_x)
+                        + abs(self.swing_d)
+                        + 0.05 * (abs(self._swing_vx) + abs(self._swing_vd))
+                    ) * swing_scale * mass
+                    wedge_load = (
+                        max(self._filt_pinch, min_wedge) * wedge_coeff * slick_factor
+                        + swing_inertia
+                    )
+                    if wedge_load > hold_capacity:
+                        excess = wedge_load - hold_capacity
+                        rate = min(4.8, excess * 0.00022)
+                        if rate > hold_backdrive_rate:
+                            hold_backdrive_rate = rate
+
+            # Clamp angular velocity & apply subtle air damping
             air = max(0.0, 1.0 - 0.85 * sub_dt)
             pr.vx *= air
             pr.vd *= air
             pr.vz *= air
+            pr.wrx = max(-16.0, min(16.0, pr.wrx))
+            pr.wry = max(-16.0, min(16.0, pr.wry))
+            pr.wrz = max(-16.0, min(16.0, pr.wrz))
 
-            # Integrate positions & tumbling rotation
+            # Integrate linear & angular motion
             pr.x += pr.vx * sub_dt
             pr.d += pr.vd * sub_dt
             pr.z += pr.vz * sub_dt
@@ -1380,24 +1776,38 @@ class NecroClawMachine:
                 and self.drop_phase in ("GRIPPING", "SETTLING", "LIFTING", "CARRYING")
             )
 
-            # Check floor, chute ramp, exterior chute walls & playfield acrylic boundaries
+            # Compound sub-sphere floor, chute ramp, exterior chute walls & playfield acrylic boundaries
             wx = CLAW_OFFSET_X + pr.x
             wd = CLAW_OFFSET_D + pr.d
             in_chute_xy = (
                 CHUTE_WORLD_X[0] <= wx <= CHUTE_WORLD_X[1]
                 and CHUTE_WORLD_Y[0] <= wd <= CHUTE_WORLD_Y[1]
             )
-            floor_z = self._surface_z_at_world(wx, wd) + pr.radius
+            spheres_w = _prize_world_spheres(pr)
+            max_floor_pen = 0.0
+            floor_contact_count = 0
+            for sx, sy, sz, sr, ox_w, oy_w, oz_w in spheres_w:
+                s_floor = self._surface_z_at_world(sx, sy) + sr
+                pen = s_floor - sz
+                if pen > 0.0:
+                    floor_contact_count += 1
+                    if pen > max_floor_pen:
+                        max_floor_pen = pen
+                    # Off-center support torque naturally settles flat-bottomed shapes (cubes, spools, trophies)
+                    if len(spheres_w) > 1:
+                        fz_s = min(14000.0, 4200.0 * pen)
+                        pr.wrx += (oy_w * fz_s) * inv_inertia * 0.25 * sub_dt
+                        pr.wry += (-ox_w * fz_s) * inv_inertia * 0.25 * sub_dt
 
-            if pr.z <= floor_z:
-                pr.z = floor_z
+            floor_z = self._surface_z_at_world(wx, wd) - _prize_min_local_z(pr.kind, pr.radius, pr.rx, pr.ry, pr.rz)
+            if max_floor_pen > 0.0:
+                pr.z += max_floor_pen
                 if pr.vz < -110.0:
                     pr.vz = -pr.vz * PRIZE_RESTITUTION
                 else:
                     pr.vz = 0.0
 
                 if in_chute_xy:
-                    # Inside chute: roll down steep 32-deg sloped ramp (-D) toward paddle!
                     if pr.vd > -135.0:
                         pr.vd = -135.0
                     pr.vd -= GRAVITY_MM_S2 * ramp_sin * 0.88 * sub_dt
@@ -1407,7 +1817,6 @@ class NecroClawMachine:
                     pr.rx += (pr.vd * sub_dt) / max(1.0, pr.radius)
                     if wd < CHUTE_PADDLE_TRIGGER_D:
                         paddle_struck = True
-                        # Real impact transfer into chute paddle angular velocity
                         impact_v = max(180.0, abs(pr.vd) * 1.45)
                         self._paddle_vel = max(self._paddle_vel, min(520.0, impact_v))
                         self._paddle_target_until = self.sim_time + 0.22
@@ -1417,20 +1826,29 @@ class NecroClawMachine:
                         pr.vx = pr.vd = pr.vz = 0.0
                         pr.wrx = pr.wry = pr.wrz = 0.0
                 else:
-                    # Deck friction & rolling tumble
-                    drag = max(0.0, 1.0 - 6.5 * sub_dt)
+                    # Realistic Coulomb deck friction (prizes feel grounded, not air-hockey pucks!)
+                    vh = math.hypot(pr.vx, pr.vd)
+                    if vh > 1e-4:
+                        dv_deck = min(vh, 0.42 * GRAVITY_MM_S2 * sub_dt)
+                        scale_h = (vh - dv_deck) / vh
+                        pr.vx *= scale_h
+                        pr.vd *= scale_h
+                    drag = max(0.0, 1.0 - (6.5 + 1.5 * min(3, floor_contact_count)) * sub_dt)
                     pr.vx *= drag
                     pr.vd *= drag
-                    pr.rx += (pr.vd * sub_dt) / max(1.0, pr.radius)
-                    pr.ry -= (pr.vx * sub_dt) / max(1.0, pr.radius)
+                    if len(spheres_w) == 1:
+                        pr.rx += (pr.vd * sub_dt) / max(1.0, pr.radius)
+                        pr.ry -= (pr.vx * sub_dt) / max(1.0, pr.radius)
                     pr.wrx *= drag
                     pr.wry *= drag
                     pr.wrz *= drag
                     if abs(pr.vx) < 1.2 and abs(pr.vd) < 1.2:
                         pr.vx = 0.0
                         pr.vd = 0.0
+                    if floor_contact_count >= 2 and abs(pr.wrx) < 0.08 and abs(pr.wry) < 0.08:
+                        pr.wrx *= 0.5
+                        pr.wry *= 0.5
             else:
-                # Subtle angular decay while airborne
                 ang_drag = max(0.0, 1.0 - 0.6 * sub_dt)
                 pr.wrx *= ang_drag
                 pr.wry *= ang_drag
@@ -1440,7 +1858,6 @@ class NecroClawMachine:
             if not pr.won and (pr.z - pr.radius) < CHUTE_Z_MAX and pr.z < (CHUTE_Z_MAX + pr.radius * 0.6):
                 wx = CLAW_OFFSET_X + pr.x
                 wd = CLAW_OFFSET_D + pr.d
-                # Push prizes outside the deck walls back out of the chute walls if they approach horizontally
                 near_x_wall = CHUTE_WORLD_X[1] <= wx < CHUTE_WORLD_X[1] + pr.radius and CHUTE_WORLD_Y[0] <= wd <= CHUTE_WORLD_Y[1] + pr.radius * 0.5
                 near_d_wall = CHUTE_WORLD_Y[1] <= wd < CHUTE_WORLD_Y[1] + pr.radius and CHUTE_WORLD_X[0] <= wx <= CHUTE_WORLD_X[1] + pr.radius * 0.5
                 if near_x_wall and pr.vx < 0:
@@ -1469,50 +1886,143 @@ class NecroClawMachine:
                     if pr.vd > 0.0:
                         pr.vd = -pr.vd * 0.3
 
-            # Update read-only telemetry `falling` flag
             pr.falling = (not pr.won) and (not pr.held) and (
                 pr.z > floor_z + 2.0 or abs(pr.vz) > 25.0 or (in_chute_xy and abs(pr.vd) > 8.0)
             )
 
-        # 2. Full 3D sphere-sphere rigid-body pile collisions across ALL non-won prizes
+        # 2. Full 3D compound-shape rigid-body pile collisions across ALL non-won prizes
         self._resolve_prize_collisions(sub_dt)
 
-        return paddle_struck, upward_claw_force, max_pinch_force, grip_stalled
+        return paddle_struck, upward_claw_force, max_pinch_force, grip_stalled, hold_backdrive_rate, claw_tau_x, claw_tau_y
 
     def _step_3d_physics(self, dt: float, prev_x: float, prev_d: float, prev_y: float, prev_e: float) -> None:
-        """Advance 240 Hz damped pendulum, drivetrain angles, paddle spring, claw contact & prize pile."""
+        """Advance 240 Hz flexible hoist belt, damped pendulum, drivetrain angles, paddle, claw contact & prize pile."""
         if dt <= 0.0:
             return
         safe_dt = min(dt, 0.1)
         new_vx = (self.x - prev_x) / safe_dt
         new_vd = (self.d - prev_d) / safe_dt
-        claw_vy = (self.y - prev_y) / safe_dt
+        spool_vy = (self.y - prev_y) / safe_dt
         claw_ve = (self.e - prev_e) / safe_dt
         ax = max(-4000.0, min(4000.0, (new_vx - self._prev_vx) / safe_dt))
         ad = max(-4000.0, min(4000.0, (new_vd - self._prev_vd) / safe_dt))
         self._prev_vx = new_vx
         self._prev_vd = new_vd
-        self._prev_y_vel = claw_vy
+        self._prev_y_vel = spool_vy
         self._prev_e_vel = claw_ve
 
-        line_len = max(120.0, 110.0 + self.y)
+        line_len = max(120.0, 110.0 + self.claw_y)
         omega_n = math.sqrt(GRAVITY_MM_S2 / line_len)
         zeta = 0.24
         k_acc = 1.35 * (180.0 / math.pi) / line_len
+        # Rotational inertia scale converting contact torque (N*mm in normalized units) to deg/s^2
+        inv_i_claw_deg = 0.00018
 
         # Sub-step at ~240 Hz for rock-solid rigid-body claw-finger contact & pile stacking
         steps = max(1, int(math.ceil(safe_dt / (1.0 / 240.0))))
         sub_dt = safe_dt / steps
-        interact_claw = self.drop_phase != "IDLE" or self.y > 20.0
+        interact_claw = self.drop_phase != "IDLE" or self.y > 20.0 or self.claw_y > 20.0
         any_paddle_struck = False
-        up_force_max = 0.0
         stalled_now = False
+        stall_substeps = 0
+        x_end_target = self.x
+        d_end_target = self.d
+        e_end_target = self.e
+        e_cur = prev_e
 
-        for _ in range(steps):
-            acc_sx = -(omega_n * omega_n) * self.swing_x - 2.0 * zeta * omega_n * self._swing_vx - ax * k_acc
-            acc_sd = -(omega_n * omega_n) * self.swing_d - 2.0 * zeta * omega_n * self._swing_vd - ad * k_acc
-            self._swing_vx += acc_sx * sub_dt
-            self._swing_vd += acc_sd * sub_dt
+        for step_i in range(steps):
+            frac = (step_i + 1) / steps
+            self.x = prev_x + (x_end_target - prev_x) * frac
+            self.d = prev_d + (d_end_target - prev_d) * frac
+            y_sub = prev_y + (self.y - prev_y) * frac
+            # Smoothly interpolate leadscrew position `e` per 240 Hz sub-step (no coarse jump spikes!)
+            if self.grip_stage != "HOLD" and not stalled_now:
+                e_cur = prev_e + (e_end_target - prev_e) * frac
+                self.e = e_cur
+
+            # Build claw capsules once per sub-step at current physical `self.claw_y` and `self.e`
+            if interact_claw:
+                hub_w, caps = self._build_claw_capsules_world()
+            else:
+                hub_w, caps = None, None
+
+            struck, up_f_prizes, pinch_f, stalled, backdrive_rate, c_tau_x, c_tau_y = (
+                self._step_prizes_and_claw_contacts(
+                    sub_dt, new_vx, new_vd, self._claw_vy, claw_ve, interact_claw, hub_w=hub_w, caps=caps
+                )
+            )
+            if struck:
+                any_paddle_struck = True
+            if self.drop_phase == "GRIPPING" and self.e > 2.0:
+                self._stall_accum = self._stall_accum * 0.82 + pinch_f * 0.18
+                peak_stall_thresh = 24000.0 * max(0.35, min(2.4, (1.18 * self.grip_ma) / 450.0))
+                if self._stall_accum >= peak_stall_thresh or (stalled and pinch_f >= peak_stall_thresh * 1.52):
+                    stalled_now = True
+                    self.te = self.e
+                    claw_ve = 0.0
+            else:
+                self._stall_accum = 0.0
+
+            # Stage 2 HOLD T8x2 micro-backdrive compliance (de/dt < 0 spins screw_rad backward!)
+            if self.grip_stage == "HOLD" and backdrive_rate > 0.0 and self.e > 0.0:
+                self.e = max(0.0, self.e - backdrive_rate * sub_dt)
+                self.te = self.e
+                claw_ve = -backdrive_rate
+
+            # 3-finger tip + cage/hub deck contact (ZERO clipping below Z=64.0 mm!)
+            max_deck_pen = 0.0
+            deck_up_f = 0.0
+            d_tau_x = 0.0
+            d_tau_y = 0.0
+            if interact_claw and hub_w is not None and caps is not None:
+                max_deck_pen, deck_up_f, d_tau_x, d_tau_y = self._claw_deck_contact(hub_w, caps)
+
+            # Decoupled vertical dynamics for `self.claw_y` with gravity, contact reaction & flexible belt constraint
+            if y_sub <= 0.0 and self.claw_y <= 0.0:
+                self.claw_y = 0.0
+                self._claw_vy = 0.0
+            else:
+                # Only positive upward support (deck or deck-supported prizes) can push claw UP;
+                # net internal prize weight pulls claw taut against the hoist belt (`claw_y <= y_sub`).
+                total_up = max(-GRAVITY_MM_S2 * 2.0, up_f_prizes) + deck_up_f
+                a_claw_y = GRAVITY_MM_S2 - (total_up / CLAW_MASS_REL)
+                if total_up > 0.0:
+                    a_claw_y -= 28.0 * self._claw_vy
+                self._claw_vy += a_claw_y * sub_dt
+                self.claw_y += self._claw_vy * sub_dt
+                if max_deck_pen > 0.0:
+                    self.claw_y = max(0.0, self.claw_y - max_deck_pen)
+                    if self._claw_vy > 0.0:
+                        self._claw_vy = 0.0
+                if self.claw_y >= y_sub:
+                    self.claw_y = y_sub
+                    if self._claw_vy > spool_vy:
+                        self._claw_vy = spool_vy
+                if self.claw_y < 0.0:
+                    self.claw_y = 0.0
+                    if self._claw_vy < 0.0:
+                        self._claw_vy = 0.0
+
+            self.belt_slack_mm = max(0.0, y_sub - self.claw_y)
+
+            # Pendulum sway + 3D asymmetric contact tilt torque (up to SWING_CLAMP_DEG = 18.0 deg)
+            slack_restore = 0.45 if self.belt_slack_mm > 1.5 else 1.0
+            tau_y_tot = max(-3.5e6, min(3.5e6, c_tau_y + d_tau_y))
+            tau_x_tot = max(-3.5e6, min(3.5e6, c_tau_x + d_tau_x))
+            acc_sx = (
+                -(omega_n * omega_n) * slack_restore * self.swing_x
+                - 2.0 * zeta * omega_n * self._swing_vx
+                - ax * k_acc
+                + tau_y_tot * inv_i_claw_deg
+            )
+            acc_sd = (
+                -(omega_n * omega_n) * slack_restore * self.swing_d
+                - 2.0 * zeta * omega_n * self._swing_vd
+                - ad * k_acc
+                - tau_x_tot * inv_i_claw_deg
+            )
+            self._swing_vx = max(-160.0, min(160.0, self._swing_vx + acc_sx * sub_dt))
+            self._swing_vd = max(-160.0, min(160.0, self._swing_vd + acc_sd * sub_dt))
             self.swing_x += self._swing_vx * sub_dt
             self.swing_d += self._swing_vd * sub_dt
             if self.swing_x > SWING_CLAMP_DEG:
@@ -1548,18 +2058,20 @@ class NecroClawMachine:
                 if self._paddle_vel > 0:
                     self._paddle_vel = 0.0
 
-            struck, up_f, _pinch_f, stalled = self._step_prizes_and_claw_contacts(
-                sub_dt, new_vx, new_vd, claw_vy, claw_ve, interact_claw
-            )
-            if struck:
-                any_paddle_struck = True
-            if up_f > up_force_max:
-                up_force_max = up_f
-            if stalled:
-                stalled_now = True
+        # Final post-substep exact deck floor clamp so NO finger tip ever clips below Z=64.0
+        if interact_claw:
+            hub_w, caps = self._build_claw_capsules_world()
+            post_pen, _, _, _ = self._claw_deck_contact(hub_w, caps)
+            if post_pen > 0.0:
+                self.claw_y = max(0.0, self.claw_y - post_pen)
+                if self._claw_vy > 0.0:
+                    self._claw_vy = 0.0
+        self.claw_y = min(self.claw_y, self.y)
+        self.belt_slack_mm = max(0.0, self.y - self.claw_y)
+        self._prev_e_vel = (self.e - prev_e) / safe_dt
 
-        # Hoist belt slack: stop lowering if claw rests solidly on top of a prize pile
-        if self.drop_phase == "LOWERING" and self.y > 40.0 and up_force_max > 22000.0:
+        # Flexible hoist-belt slack stop: once >= 14.0 mm slack pays out on deck/pile, stop extra payout
+        if self.drop_phase == "LOWERING" and self.belt_slack_mm >= BELT_SLACK_STOP_MM:
             self._lower_blocked = True
             self.ty = self.y
 
@@ -1568,7 +2080,7 @@ class NecroClawMachine:
             self._grip_stall_hit = True
             self.te = self.e
 
-        # Derived mechanical drivetrain rotations
+        # Derived mechanical drivetrain rotations (T8x2 leadscrew: lead = 2.0 mm!)
         self.spool_rad = self.y / HOIST_SPOOL_RADIUS_MM
         self.pulley_x_rad = self.x / GT2_PULLEY_PITCH_RADIUS_MM
         self.pulley_d_rad = self.d / GT2_PULLEY_PITCH_RADIUS_MM
@@ -1581,89 +2093,145 @@ class NecroClawMachine:
             self.trigger_win_switch()
 
     def _resolve_prize_collisions(self, dt: float) -> None:
-        """Full 3D sphere-sphere rigid-body collisions across ALL non-won prizes."""
+        """Full 3D compound multi-sphere rigid-body collisions across ALL non-won prizes."""
         active = [p for p in self.prizes if not p.won]
         n = len(active)
+        if n < 2:
+            return
+        bounds = [PRIZE_BOUND_FRAC_BY_KIND.get(p.kind, 1.0) * p.radius for p in active]
+        specs = [get_prize_shape_spec(p.kind) for p in active]
+        spheres_cache: list[list[tuple[float, float, float, float, float, float, float]] | None] = [None] * n
+
         for i in range(n):
             p1 = active[i]
             z1 = p1.z if p1.z is not None else DECK_TOP_Z + p1.radius
+            b1 = bounds[i]
+            m1 = specs[i]["mass"]
+            inv_m1 = 1.0 / m1
+            inv_i1 = 1.0 / max(10.0, 0.42 * m1 * p1.radius * p1.radius)
+
             for j in range(i + 1, n):
                 p2 = active[j]
                 z2 = p2.z if p2.z is not None else DECK_TOP_Z + p2.radius
-                min_dist = p1.radius + p2.radius + 0.5
-                dx = p2.x - p1.x
-                dd = p2.d - p1.d
-                dz = z2 - z1
-                if abs(dz) >= min_dist or abs(dx) >= min_dist or abs(dd) >= min_dist:
+                b2 = bounds[j]
+                broad_d = b1 + b2 + 0.5
+                dx_c = p2.x - p1.x
+                dd_c = p2.d - p1.d
+                dz_c = z2 - z1
+                if abs(dz_c) >= broad_d or abs(dx_c) >= broad_d or abs(dd_c) >= broad_d:
                     continue
-                dist_sq = dx * dx + dd * dd + dz * dz
-                if dist_sq >= min_dist * min_dist:
+                if dx_c * dx_c + dd_c * dd_c + dz_c * dz_c >= broad_d * broad_d:
                     continue
-                if dist_sq < 1e-6:
-                    nx, nd, nz, dist = 1.0, 0.0, 0.0, 1.0
-                else:
-                    dist = math.sqrt(dist_sq)
-                    inv = 1.0 / dist
-                    nx, nd, nz = dx * inv, dd * inv, dz * inv
 
-                overlap = min_dist - dist
-                # Positional separation weighted slightly so stacked top prizes rest on bottom ones
-                corr = overlap * 0.5
-                p1.x -= nx * corr
-                p1.d -= nd * corr
-                z1 -= nz * corr
-                p2.x += nx * corr
-                p2.d += nd * corr
-                z2 += nz * corr
+                if spheres_cache[i] is None:
+                    spheres_cache[i] = _prize_world_spheres(p1)
+                if spheres_cache[j] is None:
+                    spheres_cache[j] = _prize_world_spheres(p2)
+                s_list1 = spheres_cache[i]
+                s_list2 = spheres_cache[j]
 
-                # Clamp floor Z after separation
-                f1 = self._surface_z_at(p1.x, p1.d) + p1.radius
-                f2 = self._surface_z_at(p2.x, p2.d) + p2.radius
-                if z1 < f1:
-                    z1 = f1
-                if z2 < f2:
-                    z2 = f2
-                p1.z = z1
-                p2.z = z2
+                m2 = specs[j]["mass"]
+                inv_m2 = 1.0 / m2
+                inv_i2 = 1.0 / max(10.0, 0.42 * m2 * p2.radius * p2.radius)
+                inv_m_sum = inv_m1 + inv_m2
+                w1 = inv_m1 / inv_m_sum
+                w2 = inv_m2 / inv_m_sum
+                any_moved = False
 
-                # Normal impulse (restitution 0.24)
-                rvx = p2.vx - p1.vx
-                rvd = p2.vd - p1.vd
-                rvz = p2.vz - p1.vz
-                vn = rvx * nx + rvd * nd + rvz * nz
-                if vn < 0.0:
-                    j_imp = -(1.0 + PRIZE_RESTITUTION) * vn * 0.5
-                    p1.vx -= nx * j_imp
-                    p1.vd -= nd * j_imp
-                    p1.vz -= nz * j_imp
-                    p2.vx += nx * j_imp
-                    p2.vd += nd * j_imp
-                    p2.vz += nz * j_imp
+                for s1x, s1y, s1z, s1r, o1x, o1y, o1z in s_list1:
+                    for s2x, s2y, s2z, s2r, o2x, o2y, o2z in s_list2:
+                        min_d = s1r + s2r + 0.35
+                        dx = s2x - s1x
+                        dd = s2y - s1y
+                        dz = s2z - s1z
+                        if abs(dz) >= min_d or abs(dx) >= min_d or abs(dd) >= min_d:
+                            continue
+                        dist_sq = dx * dx + dd * dd + dz * dz
+                        if dist_sq >= min_d * min_d:
+                            continue
+                        if dist_sq < 1e-6:
+                            nx, nd, nz, dist = 1.0, 0.0, 0.0, 1.0
+                        else:
+                            dist = math.sqrt(dist_sq)
+                            inv = 1.0 / dist
+                            nx, nd, nz = dx * inv, dd * inv, dz * inv
 
-                    # Tangential Coulomb friction + rolling spin transfer
-                    vtx, vtd, vtz = rvx - vn * nx, rvd - vn * nd, rvz - vn * nz
-                    vt_len = math.sqrt(vtx * vtx + vtd * vtd + vtz * vtz)
-                    if vt_len > 1e-4:
-                        jt = min(0.35 * j_imp, vt_len * 0.25)
-                        tx, ty, tz = vtx / vt_len, vtd / vt_len, vtz / vt_len
-                        p1.vx += tx * jt
-                        p1.vd += ty * jt
-                        p1.vz += tz * jt
-                        p2.vx -= tx * jt
-                        p2.vd -= ty * jt
-                        p2.vz -= tz * jt
-                        spin = jt * 0.04 / max(1.0, p1.radius)
-                        p1.wrx += (nd * tz - nz * ty) * spin
-                        p1.wry += (nz * tx - nx * tz) * spin
-                        p2.wrx -= (nd * tz - nz * ty) * spin
-                        p2.wry -= (nz * tx - nx * tz) * spin
-                elif dt > 0.0:
-                    # Gentle micro-nudge spin during resting pile shift
-                    nudge = min(0.05, overlap / max(1.0, p1.radius))
-                    p1.rx -= nd * nudge
-                    p1.ry += nx * nudge
-                    p2.rx += nd * nudge
-                    p2.ry -= nx * nudge
+                        overlap = min_d - dist
+                        p1.x -= nx * overlap * w1
+                        p1.d -= nd * overlap * w1
+                        p1.z = (p1.z if p1.z is not None else z1) - nz * overlap * w1
+                        p2.x += nx * overlap * w2
+                        p2.d += nd * overlap * w2
+                        p2.z = (p2.z if p2.z is not None else z2) + nz * overlap * w2
+                        any_moved = True
+
+                        # Contact velocities including angular spin
+                        r1x, r1y, r1z = o1x + nx * s1r, o1y + nd * s1r, o1z + nz * s1r
+                        r2x, r2y, r2z = o2x - nx * s2r, o2y - nd * s2r, o2z - nz * s2r
+                        v1x = p1.vx + (p1.wry * r1z - p1.wrz * r1y)
+                        v1y = p1.vd + (p1.wrz * r1x - p1.wrx * r1z)
+                        v1z = p1.vz + (p1.wrx * r1y - p1.wry * r1x)
+                        v2x = p2.vx + (p2.wry * r2z - p2.wrz * r2y)
+                        v2y = p2.vd + (p2.wrz * r2x - p2.wrx * r2z)
+                        v2z = p2.vz + (p2.wrx * r2y - p2.wry * r2x)
+
+                        rvx = v2x - v1x
+                        rvd = v2y - v1y
+                        rvz = v2z - v1z
+                        vn = rvx * nx + rvd * nd + rvz * nz
+                        if vn < 0.0:
+                            j_imp = -(1.0 + PRIZE_RESTITUTION) * vn / inv_m_sum
+                            jx, jy, jz = nx * j_imp, nd * j_imp, nz * j_imp
+                            p1.vx -= jx * inv_m1
+                            p1.vd -= jy * inv_m1
+                            p1.vz -= jz * inv_m1
+                            p2.vx += jx * inv_m2
+                            p2.vd += jy * inv_m2
+                            p2.vz += jz * inv_m2
+
+                            # Off-center normal angular impulse torque
+                            p1.wrx -= (r1y * jz - r1z * jy) * inv_i1
+                            p1.wry -= (r1z * jx - r1x * jz) * inv_i1
+                            p1.wrz -= (r1x * jy - r1y * jx) * inv_i1
+                            p2.wrx += (r2y * jz - r2z * jy) * inv_i2
+                            p2.wry += (r2z * jx - r2x * jz) * inv_i2
+                            p2.wrz += (r2x * jy - r2y * jx) * inv_i2
+
+                            # Tangential Coulomb friction + spin transfer
+                            vtx, vtd, vtz = rvx - vn * nx, rvd - vn * nd, rvz - vn * nz
+                            vt_len = math.sqrt(vtx * vtx + vtd * vtd + vtz * vtz)
+                            if vt_len > 1e-4:
+                                jt_mag = min(0.35 * j_imp, (vt_len / inv_m_sum) * 0.25)
+                                tx, ty, tz = vtx / vt_len, vtd / vt_len, vtz / vt_len
+                                jtx, jty, jtz = tx * jt_mag, ty * jt_mag, tz * jt_mag
+                                p1.vx += jtx * inv_m1
+                                p1.vd += jty * inv_m1
+                                p1.vz += jtz * inv_m1
+                                p2.vx -= jtx * inv_m2
+                                p2.vd -= jty * inv_m2
+                                p2.vz -= jtz * inv_m2
+                                p1.wrx += (r1y * jtz - r1z * jty) * inv_i1 * 0.5
+                                p1.wry += (r1z * jtx - r1x * jtz) * inv_i1 * 0.5
+                                p2.wrx -= (r2y * jtz - r2z * jty) * inv_i2 * 0.5
+                                p2.wry -= (r2z * jtx - r2x * jtz) * inv_i2 * 0.5
+                        elif dt > 0.0:
+                            nudge = min(0.03, overlap / max(1.0, p1.radius))
+                            p1.rx -= nd * nudge
+                            p1.ry += nx * nudge
+                            p2.rx += nd * nudge
+                            p2.ry -= nx * nudge
+
+                if any_moved:
+                    # Clamp both prizes cleanly above floor after separation
+                    f1 = self._surface_z_at(p1.x, p1.d) - _prize_min_local_z(p1.kind, p1.radius, p1.rx, p1.ry, p1.rz)
+                    f2 = self._surface_z_at(p2.x, p2.d) - _prize_min_local_z(p2.kind, p2.radius, p2.rx, p2.ry, p2.rz)
+                    if p1.z < f1:
+                        p1.z = f1
+                    if p2.z < f2:
+                        p2.z = f2
+                    z1 = p1.z
+                    spheres_cache[i] = None
+                    spheres_cache[j] = None
 
     def step_sim(self, dt: float = 0.05) -> None:
         with self.lock:
@@ -1708,14 +2276,28 @@ class NecroClawMachine:
             # Smooth trapezoidal acceleration-limited X/D stepper motion (eliminates carry impulse jerk!)
             self.x, self._vx_cmd = self._move_trapezoid(self.x, self.tx, self._vx_cmd, 100.0, 320.0, dt)
             self.d, self._vd_cmd = self._move_trapezoid(self.d, self.td, self._vd_cmd, 100.0, 320.0, dt)
-            self.y = self._move_toward(self.y, self.ty, 40.0, dt)
+            y_speed = HOIST_LOWER_SPEED_MM_S if self.ty >= self.y else HOIST_LIFT_SPEED_MM_S
+            self.y = self._move_toward(self.y, self.ty, y_speed, dt)
             self.e = self._move_toward(self.e, self.te, 6.67, dt)
 
-            # Advance 240 Hz 3D claw-finger capsule contact, StallGuard, pendulum & pile physics
+            # Stage 2 HOLD drop check during LIFTING / CARRYING (once lifted >18 mm or claw_y < 170 mm)
+            if self.drop_phase in ("LIFTING", "CARRYING"):
+                if self.grip_stage != "HOLD" and (
+                    (self.y_lift_start - self.claw_y) > 18.0 or self.claw_y < 170.0
+                ):
+                    self.grip_stage = "HOLD"
+                    if not self._arcade_hold_logged:
+                        self._arcade_hold_logged = True
+                        hold_ma = int(round((0.58 if self.arcade_hold_drop else 1.0) * self.grip_ma))
+                        mode_lbl = "ARCADE" if self.arcade_hold_drop else "HONEST"
+                        self.log_uart(f"STM32> TMC2209 HOLD_DROP {hold_ma}MA ({mode_lbl})")
+
+            # Advance 240 Hz 3D claw-finger capsule contact, StallGuard, flexible belt, arcade backdrive & pile physics
             self._step_3d_physics(dt, prev_x, prev_d, prev_y, prev_e)
 
             if self.game_mode in ("DROPPING", "WATCH_WIN") and self.win_latched:
                 self.drop_phase = "IDLE"
+                self.grip_stage = "IDLE"
                 self._release_active = False
                 self.ty = 0.0
                 self.te = 0.0
@@ -1725,22 +2307,29 @@ class NecroClawMachine:
                 return
 
             # Drop state machine (100% physical — NO teleporting or forced win timer!)
-            if self.drop_phase == "LOWERING" and (abs(self.y - self.ty) < 0.01 or self._lower_blocked):
+            if self.drop_phase == "LOWERING" and (
+                self.y >= self.ty - 0.01 or self.belt_slack_mm >= BELT_SLACK_STOP_MM or self._lower_blocked
+            ):
                 self._lower_blocked = False
                 self._grip_stall_hit = False
+                self.ty = self.y
                 self.drop_phase = "GRIPPING"
+                self.grip_stage = "PEAK"
                 self.te = E_MAX_MM
                 self.log_uart("STM32> EVENT DROP_PHASE GRIPPING")
             elif self.drop_phase == "GRIPPING" and (abs(self.e - self.te) < 0.01 or self._grip_stall_hit):
                 self.drop_phase = "SETTLING"
+                self.grip_stage = "PEAK"
                 self.phase_deadline = self.sim_time + 0.4
                 if self._grip_stall_hit:
-                    self.log_uart(f"STM32> STALLGUARD GRIP E={self.e:.2f}MM ({self.grip_ma}MA)")
+                    peak_ma = int(round(1.18 * self.grip_ma))
+                    self.log_uart(f"STM32> STALLGUARD GRIP E={self.e:.2f}MM ({peak_ma}MA PEAK)")
             elif self.drop_phase == "SETTLING" and self.sim_time >= self.phase_deadline:
                 self.drop_phase = "LIFTING"
+                self.y_lift_start = self.claw_y
                 self.ty = 0.0
                 self.log_uart("STM32> EVENT DROP_PHASE LIFTING")
-            elif self.drop_phase == "LIFTING" and abs(self.y - 0.0) < 0.01:
+            elif self.drop_phase == "LIFTING" and abs(self.y - 0.0) < 0.01 and abs(self.claw_y - 0.0) < 0.05:
                 self.drop_phase = "CARRYING"
                 self.tx, self.td = 10.0, 12.0
                 self.log_uart("STM32> EVENT DROP_PHASE CARRYING")
@@ -1748,6 +2337,7 @@ class NecroClawMachine:
                 # CRITICAL FIX: emit RELEASING BEFORE claw finishes opening!
                 # Cradled prize slips free naturally under gravity as fingers open.
                 self.drop_phase = "RELEASING"
+                self.grip_stage = "OPEN"
                 self._release_active = True
                 self.game_mode = "WATCH_WIN"
                 self.watch_deadline = self.sim_time + 5.0
@@ -1756,6 +2346,7 @@ class NecroClawMachine:
             elif self.drop_phase == "RELEASING" and abs(self.e - 0.0) < 0.01:
                 self._release_active = False
                 self.drop_phase = "IDLE"
+                self.grip_stage = "IDLE"
 
             # Game mode transitions
             if self.game_mode == "ATTRACT" and self.queue and self.homed and not self.estop:
@@ -1798,9 +2389,11 @@ class NecroClawMachine:
                 int(self.x),
                 int(self.d),
                 int(self.y),
+                int(self.claw_y),
                 len(self.queue),
                 self.grip_ma,
                 int(self.drop_mm),
+                self.arcade_hold_drop,
                 self.buzzer_muted,
             )
             if lcd_sig != self._last_lcd_sig or (self.sim_time - self._last_lcd_render_t) >= 0.05:
@@ -1864,7 +2457,7 @@ class NecroClawMachine:
             fb.vline(cx, cy - 3, 7)
             # Hoist gauge
             fb.rect(64, 21, 8, 39)
-            hf = max(2, int((self.y / Y_MAX_MM) * 37))
+            hf = max(2, int((self.claw_y / Y_MAX_MM) * 37))
             fb.fill_rect(65, 22, 6, hf)
             fb.text(76, 24, f"X:{int(self.x):3d}")
             fb.text(76, 35, f"D:{int(self.d):3d}")
@@ -1911,6 +2504,8 @@ class NecroClawMachine:
                 elif idx == 7:
                     lbl = f"DROP: {int(self.drop_mm)}MM"
                 elif idx == 8:
+                    lbl = f"GRIP: {'ARCADE' if self.arcade_hold_drop else 'HONEST'}"
+                elif idx == 9:
                     lbl = f"MUTE: {'YES' if self.buzzer_muted else 'NO'}"
                 fb.text(6 if sel else 3, y, lbl, val=0 if sel else 1)
         return fb
@@ -1936,11 +2531,15 @@ class NecroClawMachine:
                 "x": round(self.x, 2),
                 "d": round(self.d, 2),
                 "y": round(self.y, 2),
+                "claw_y": round(self.claw_y, 2),
+                "belt_slack": round(self.belt_slack_mm, 2),
                 "e": round(self.e, 2),
                 "homed": self.homed,
                 "busy": self.drop_phase != "IDLE",
                 "can_drop": self.can_drop(),
                 "phase": self.drop_phase,
+                "grip_stage": self.grip_stage,
+                "arcade_mode": self.arcade_hold_drop,
                 "stop_x": self.x <= 0.1,
                 "stop_y": self.y <= 0.1,
                 "stop_z": self.d <= 0.1,
@@ -1960,6 +2559,8 @@ class NecroClawMachine:
                 "x": round(self.x, 3),
                 "d": round(self.d, 3),
                 "y": round(self.y, 3),
+                "claw_y": round(self.claw_y, 3),
+                "belt_slack": round(self.belt_slack_mm, 3),
                 "e": round(self.e, 3),
                 "vx": round(self._prev_vx, 2),
                 "vd": round(self._prev_vd, 2),
@@ -1977,6 +2578,8 @@ class NecroClawMachine:
                 "mode": self.game_mode,
                 "hud_mode": self.hud_mode,
                 "phase": self.drop_phase,
+                "grip_stage": self.grip_stage,
+                "arcade_mode": self.arcade_hold_drop,
                 "player": self.player,
                 "last_winner": self.last_winner,
                 "time_left": tleft,
@@ -2177,6 +2780,26 @@ def _make_handler(machine: NecroClawMachine):
                         machine.buzzer_muted = bool(body["muted"])
                     else:
                         machine.buzzer_muted = not machine.buzzer_muted
+            elif action == "grip_mode":
+                with machine.lock:
+                    if "arcade" in body:
+                        machine.arcade_hold_drop = bool(body["arcade"])
+                    else:
+                        machine.arcade_hold_drop = not machine.arcade_hold_drop
+                    machine.log_uart(f"ESP32> GRIP MODE={'ARCADE' if machine.arcade_hold_drop else 'HONEST'}")
+                    machine.render_lcd()
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "action": action,
+                        "arcade_mode": machine.arcade_hold_drop,
+                        "mode": machine.game_mode,
+                        "hud_mode": machine.hud_mode,
+                        "sfx_seq": machine.sfx_seq,
+                    },
+                )
+                return
             elif action in ("trigger", "start_or_drop"):
                 ok, result = machine.trigger_primary_action("gamepad")
                 self._json(
@@ -2378,6 +3001,10 @@ def _make_handler(machine: NecroClawMachine):
                         machine.turn_seconds = min(max(int(body["turn_seconds"]), 15), 120)
                     if "muted" in body:
                         machine.buzzer_muted = bool(body["muted"])
+                    if "arcade_hold_drop" in body:
+                        machine.arcade_hold_drop = bool(body["arcade_hold_drop"])
+                    elif "arcade_mode" in body:
+                        machine.arcade_hold_drop = bool(body["arcade_mode"])
                 self._json(200, {"ok": True})
             else:
                 self._json(404, {"ok": False, "error": "not_found"})
