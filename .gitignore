@@ -1,0 +1,27 @@
+# PlatformIO / Build artifacts
+.pio/
+.pioenvs/
+.piolibdeps/
+build/
+dist/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+
+# Runtime / Secrets (NEVER commit secrets or winner logs)
+winners.csv
+winners_*.csv
+firmware/esp32-wifi/include/secrets.h
+firmware/ezboard-stm32/include/secrets.h
+*.env
+.env
+
+# Editors & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
