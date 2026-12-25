@@ -4,7 +4,7 @@ Build in this order. Each stage can be tested before you commit to the next one.
 
 ## 1. Strip the printers
 
-One machine needs the uprights from six printers and motors from two. Per printer, keep the two uprights, X beam, motors, wheels, endstops, Z lead screw, nut, coupler and all M5 hardware. Keep one Ender 3 Pro power supply whole.
+One machine needs the uprights from six printers and motors from two (5 motors). Per printer, keep the two uprights, X beam, motors, wheels, endstops, Z lead screw, nut, coupler and all M5 hardware. Keep one Ender 3 Pro power supply whole.
 
 Pick straight extrusions for the two top side rails and the gantry. Wheels run on those.
 
@@ -42,9 +42,10 @@ Four of the twelve 2040 x 420 pieces become the side rails, two at the top and t
 
 ## 6. Hoist
 
-1. Wind the two belts onto the spools as mirror images, equal in length and number of turns.
-2. Clamp the free ends in the claw's top bar and check that it hangs level.
-3. Run the claw motor cable as a loose coil from the claw to the carriage. Zip-tie it at both ends so the plug never takes the load.
+1. Drop an M5 nut into the slot in the spool. Hook a belt end into each of the two tracks, then wind both the same way, equal in length and number of turns.
+2. Push the spool onto the motor shaft and tighten the grub screws. Press a bearing into the outrigger, screw the outrigger to the carriage from behind, then run an M5x16 screw through the bearing into the spool.
+3. Clamp the free ends in the claw's top bar and check that it hangs level. If it tilts, slide one belt in its clamp.
+4. Run the claw motor cable as a loose coil from the claw to the carriage. Zip-tie it at both ends so the plug never takes the load.
 
 ## 7. Base, chute and electronics
 
@@ -68,7 +69,7 @@ Print brackets, trolleys, carriage and claw parts in PETG with 4 or 5 walls and 
 | `claw-yoke`, `claw-cage`, `claw-nut-carrier` | 1 each |
 | `claw-finger`, `claw-link` | 3 each |
 | `carriage`, `trolley-left`, `trolley-right` | 1 each |
-| `hoist-spool` | 2 |
+| `hoist-spool`, `hoist-outrigger` | 1 each |
 | `gt2-20t-pulley` | up to 3, only if you can't reuse the originals |
 | `front-corner-idler-left`, `-right` | 1 each |
 | `rear-corner-motor-left`, `-right` | 1 each |
