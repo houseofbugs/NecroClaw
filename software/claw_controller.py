@@ -12,8 +12,7 @@ Chat is read anonymously, so no Twitch password or token is needed.
 EZBoard wiring (it has 4 drivers, the printer axis names are re-used):
   X  left/right motor         X endstop: carriage at far left
   Z  both front/back motors   Z endstop: gantry at front   (dual Z outputs)
-  Y  both hoist motors        Y endstop: claw fully raised   (dual motor adapter,
-                              one motor's coil pair swapped so the spools mirror)
+  Y  hoist motor              Y endstop: claw fully raised
   E  claw lead screw motor    filament sensor port: prize paddle switch
 """
 import argparse, csv, datetime, queue, random, re, socket, sys, threading, time
@@ -23,7 +22,7 @@ from collections import deque
 X_MAX, D_MAX = 246.0, 255.0     # travel, mm (0,0 = front left, above the chute)
 DROP = 180.0                    # hoist lowering, mm. Start small (50) and creep up
 DROP_LIMIT = 195.0              # fingertips just above the deck
-CHUTE_KEEPOUT = (120.0, 100.0)  # no drops inside this corner: fingers would hit the collar
+CHUTE_KEEPOUT = (120.0, 110.0)  # no drops inside this corner: fingers would hit the collar
 CLAW_STROKE = 8.4               # nut travel from open to closed, mm
 CLAW_OVERRUN = 2.0              # extra push into the open stop, so lost steps never add up
 STEP = 20.0                     # travel per chat move, mm
@@ -31,9 +30,9 @@ GRIP_MA = 450                   # claw motor current, mA: this is the grip stren
 TURN_SECONDS = 45
 SETUP = [
     "M302 P1", "M211 S0", "M412 S0", "G21", "G90", "M83",
-    "M92 X80 Z80 Y46 E400",     # 20T pulleys, hoist spool averaged, T8 lead 8 screw
+    "M92 X80 Z80 Y36 E400",     # 20T pulleys, hoist spool averaged, T8 lead 8 screw
     "M203 X120 Y40 Z100 E8", "M201 X600 Y200 Z500 E100",
-    "M906 X800 Y1200 Z1200 E%d" % GRIP_MA,
+    "M906 X800 Y800 Z1200 E%d" % GRIP_MA,
 ]
 # ----------------------------------------------------------------------------
 
