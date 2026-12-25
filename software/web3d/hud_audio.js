@@ -89,6 +89,7 @@ export function createHudAudio({
   onLcdCanvas,
   onCameraPreset,
   onLcdTheme,
+  onToggleRtx,
   onToggleRayTrace,
   onToggleAutoPt,
   onToggleWorld,
@@ -117,6 +118,12 @@ export function createHudAudio({
   let latestVkbNative = false;
   let latestVkbActive = false;
   let latestVkbEnabled = true;
+  let latestBusyMotion = false;
+  let seenBootId = null;
+  let lastDomUpdateMs = 0;
+  let lastDomKey = "";
+  const heldDirs = new Set();
+  let jogKeepAliveId = null;
   let gpTriggerPrev = false;
   let gpTimerId = null;
   let gpLastMs = 0;
@@ -140,6 +147,7 @@ export function createHudAudio({
     hudCtx.font = "9px monospace";
     hudCtx.fillText("TH3D STUDIO", 30, 42);
     texCtx.drawImage(hudCanvas, 0, 0);
+    texCanvas._lcdDirty = true;
   }
 
   function decodeAndPaintLcd(b64) {
@@ -173,6 +181,7 @@ export function createHudAudio({
     }
     hudCtx.putImageData(imgData, 0, 0);
     texCtx.drawImage(hudCanvas, 0, 0);
+    texCanvas._lcdDirty = true;
   }
 
   function setText(id, text) {
@@ -184,10 +193,17 @@ export function createHudAudio({
     const badge = document.getElementById("rtx-badge");
     const fill = document.getElementById("rtx-conv-fill");
     const isPt = info.mode === "pathtrace";
-    if (badge) badge.classList.toggle("pathtrace", isPt);
+    const isFast = info.mode === "fast";
+    if (badge) {
+      badge.classList.toggle("pathtrace", isPt);
+      badge.classList.toggle("rtx-off", isFast);
+    }
 
     if (info.gpuName) setText("rtx-gpu-label", info.gpuName);
-    setText("rtx-mode-label", isPt ? "PATH TRACING" : (info.statusLabel || "REALTIME RTX"));
+    const modeLabel = isPt
+      ? "PATH TRACING"
+      : (isFast ? "RTX OFF • TURBO" : (info.statusLabel || "REALTIME RTX"));
+    setText("rtx-mode-label", modeLabel);
 
     if (isPt) {
       const spp = Math.max(0, Math.round(info.samples || 0));
@@ -201,19 +217,26 @@ export function createHudAudio({
         fill.style.width = `${pct}%`;
       }
     } else {
-      const fpsText = typeof info.fps === "number" && info.fps > 0 ? `${Math.round(info.fps)} FPS` : "60HZ HDR";
+      const fpsText = typeof info.fps === "number" && info.fps > 0
+        ? `${Math.round(info.fps)} FPS`
+        : (isFast ? "MAX FPS" : "60HZ HDR");
       setText("rtx-spp-label", fpsText);
       if (fill) fill.style.width = "100%";
     }
 
+    const rtxBtn = document.getElementById("btn-rtx");
+    if (rtxBtn) {
+      rtxBtn.classList.toggle("active-green", !isFast);
+      rtxBtn.textContent = isFast ? "RTX: OFF (R)" : "RTX: ON (R)";
+    }
     const rtBtn = document.getElementById("btn-raytrace");
     if (rtBtn) {
       rtBtn.classList.toggle("active", isPt);
-      rtBtn.textContent = isPt ? "PATH TRACE ● (R)" : "RAY TRACE (R)";
+      rtBtn.textContent = isPt ? "PATH TRACE ● (T)" : "PATH TRACE (T)";
     }
     const autoBtn = document.getElementById("btn-autopt");
     if (autoBtn && typeof info.autoPt === "boolean") {
-      autoBtn.classList.toggle("active-green", info.autoPt);
+      autoBtn.classList.toggle("active-green", info.autoPt && !isFast);
       autoBtn.textContent = info.autoPt ? "AUTO-PT: ON" : "AUTO-PT";
     }
     const worldBtn = document.getElementById("btn-world");
@@ -349,8 +372,41 @@ export function createHudAudio({
     simInput("move", { dir });
   }
 
-  function drop() {
-    simInput("drop");
+  function computeJogVec() {
+    let vx = 0;
+    let vd = 0;
+    if (heldDirs.has("left")) vx -= 1;
+    if (heldDirs.has("right")) vx += 1;
+    if (heldDirs.has("forward")) vd += 1;
+    if (heldDirs.has("back")) vd -= 1;
+    return { vx, vd };
+  }
+
+  function pushJogVelocity(autoStart = true) {
+    const { vx, vd } = computeJogVec();
+    return simInput("jog_vel", { vx, vd, auto_start: autoStart });
+  }
+
+  function setDirHeld(dir, down) {
+    const had = heldDirs.has(dir);
+    if (down && !had) {
+      heldDirs.add(dir);
+      pushJogVelocity(true);
+    } else if (!down && had) {
+      heldDirs.delete(dir);
+      pushJogVelocity(false);
+    }
+  }
+
+  function clearHeldDirs() {
+    if (heldDirs.size > 0) {
+      heldDirs.clear();
+      pushJogVelocity(false);
+    }
+  }
+
+  function drop(autoStart = false) {
+    simInput("drop", { auto_start: autoStart });
   }
 
   function addDemoPlayer() {
@@ -396,11 +452,24 @@ export function createHudAudio({
     on("btn-ccw", () => turnEncoder(-1));
     on("btn-cw", () => turnEncoder(1));
     on("btn-click", () => clickEncoder());
-    on("btn-fwd", () => jog("forward"));
-    on("btn-back", () => jog("back"));
-    on("btn-left", () => jog("left"));
-    on("btn-right", () => jog("right"));
-    on("btn-drop", () => drop());
+    const bindHoldBtn = (id, dir) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener("pointerdown", (e) => {
+        audio.unlock();
+        try { el.setPointerCapture(e.pointerId); } catch {}
+        setDirHeld(dir, true);
+      });
+      const release = () => setDirHeld(dir, false);
+      el.addEventListener("pointerup", release);
+      el.addEventListener("pointercancel", release);
+      el.addEventListener("lostpointercapture", release);
+    };
+    bindHoldBtn("btn-fwd", "forward");
+    bindHoldBtn("btn-back", "back");
+    bindHoldBtn("btn-left", "left");
+    bindHoldBtn("btn-right", "right");
+    on("btn-drop", () => drop(true));
     on("btn-queue", () => addDemoPlayer());
     on("btn-win", () => simInput("win_switch"));
     on("btn-respawn", () => simInput("respawn"));
@@ -411,6 +480,7 @@ export function createHudAudio({
     on("mute-btn", () => setMute(!audio.muted));
 
     // RTX & VKB controls
+    on("btn-rtx", () => { if (onToggleRtx) onToggleRtx(); });
     on("btn-raytrace", () => { if (onToggleRayTrace) onToggleRayTrace(); });
     on("btn-autopt", () => { if (onToggleAutoPt) onToggleAutoPt(); });
     on("btn-world", () => { if (onToggleWorld) onToggleWorld(); });
@@ -465,26 +535,44 @@ export function createHudAudio({
       }, { passive: false });
     }
 
-    // Keyboard shortcuts
+    // Keyboard shortcuts (smooth continuous held-key jog + instant RTX toggle)
+    const keyToDir = (k) => {
+      if (k === "arrowleft" || k === "a") return "left";
+      if (k === "arrowright" || k === "d") return "right";
+      if (k === "arrowup" || k === "w") return "forward";
+      if (k === "arrowdown" || k === "s") return "back";
+      return null;
+    };
+
     window.addEventListener("keydown", (e) => {
       if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
       const k = e.key.toLowerCase();
-      if (k === "arrowleft" || k === "a") { e.preventDefault(); jog("left"); }
-      else if (k === "arrowright" || k === "d") { e.preventDefault(); jog("right"); }
-      else if (k === "arrowup" || k === "w") { e.preventDefault(); jog("forward"); }
-      else if (k === "arrowdown" || k === "s") { e.preventDefault(); jog("back"); }
-      else if (k === " ") { e.preventDefault(); drop(); }
+      const dir = keyToDir(k);
+      if (dir) {
+        e.preventDefault();
+        if (!e.repeat) setDirHeld(dir, true);
+        return;
+      }
+      if (e.repeat && (k === " " || k === "r" || k === "t" || k === "g" || k === "c" || k === "enter")) return;
+      if (k === " ") { e.preventDefault(); drop(true); }
       else if (k === "q") { turnEncoder(-1); }
       else if (k === "e") { turnEncoder(1); }
       else if (k === "enter") { e.preventDefault(); clickEncoder(); }
       else if (k === "p") { simInput("win_switch"); }
-      else if (k === "r") { if (onToggleRayTrace) onToggleRayTrace(); }
+      else if (k === "r") { if (onToggleRtx) onToggleRtx(); }
+      else if (k === "t") { if (onToggleRayTrace) onToggleRayTrace(); }
       else if (k === "g") { if (onToggleWorld) onToggleWorld(); }
       else if (k === "c") { if (onToggleGlass) onToggleGlass(); }
       else if (["1", "2", "3", "4", "5", "6", "7", "0"].includes(k)) {
         if (onCameraPreset) onCameraPreset(k);
       }
     });
+
+    window.addEventListener("keyup", (e) => {
+      const dir = keyToDir(String(e.key || "").toLowerCase());
+      if (dir) setDirHeld(dir, false);
+    });
+    window.addEventListener("blur", clearHeldDirs);
   }
 
   // Lightweight Web Gamepad fallback (ONLY active when native Windows winmm VKB poller is off)
@@ -552,8 +640,24 @@ export function createHudAudio({
       const res = await fetch(`/api/v1/sim_state?visible=${vis}`, { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const st = await res.json();
-      updateDom(st);
+      if (st.boot_id) {
+        if (seenBootId && st.boot_id !== seenBootId) {
+          window.location.reload();
+          return;
+        }
+        seenBootId = st.boot_id;
+      }
+      latestBusyMotion = (st.phase && st.phase !== "IDLE") || Math.abs(st.vx || 0) > 0.5 || Math.abs(st.vd || 0) > 0.5 || Math.abs(st.vy || 0) > 0.5;
       if (onState) onState(st);
+      const now = performance.now();
+      const domKey = `${st.sfx_seq}|${st.mode}|${st.phase}|${st.hud_mode}`;
+      if (domKey !== lastDomKey || now - lastDomUpdateMs >= 50) {
+        lastDomKey = domKey;
+        lastDomUpdateMs = now;
+        updateDom(st);
+      } else if (st.lcd_b64) {
+        decodeAndPaintLcd(st.lcd_b64);
+      }
     } catch {
       setText("conn-label", "OFFLINE");
     } finally {
@@ -565,13 +669,15 @@ export function createHudAudio({
   if (onLcdCanvas) onLcdCanvas(texCanvas);
   bindUi();
 
-  function scheduleNextPoll() {
+  function scheduleNextPoll(elapsedMs = 0) {
     if (!polling) return;
-    const fast = !document.hidden && (document.hasFocus() || latestVkbActive);
-    const delay = fast ? 45 : 250;
+    const active = !document.hidden && (document.hasFocus() || latestVkbActive || heldDirs.size > 0 || latestBusyMotion);
+    const targetPeriod = document.hidden ? 250 : (active ? 16 : 60);
+    const delay = Math.max(4, targetPeriod - elapsedMs);
     timerId = window.setTimeout(async () => {
+      const t0 = performance.now();
       await pollOnce();
-      scheduleNextPoll();
+      scheduleNextPoll(performance.now() - t0);
     }, delay);
   }
 
@@ -580,11 +686,16 @@ export function createHudAudio({
       if (polling) return;
       polling = true;
       gpLastMs = performance.now();
-      pollOnce().finally(scheduleNextPoll);
+      const t0 = performance.now();
+      pollOnce().finally(() => scheduleNextPoll(performance.now() - t0));
       gpTimerId = window.setInterval(pollGamepadFallback, 45);
+      jogKeepAliveId = window.setInterval(() => {
+        if (heldDirs.size > 0 && !document.hidden) pushJogVelocity(true);
+      }, 120);
     },
     stop() {
       polling = false;
+      clearHeldDirs();
       if (timerId !== null) {
         clearTimeout(timerId);
         timerId = null;
@@ -592,6 +703,10 @@ export function createHudAudio({
       if (gpTimerId !== null) {
         clearInterval(gpTimerId);
         gpTimerId = null;
+      }
+      if (jogKeepAliveId !== null) {
+        clearInterval(jogKeepAliveId);
+        jogKeepAliveId = null;
       }
     },
     getLcdCanvas() {

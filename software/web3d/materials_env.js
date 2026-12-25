@@ -1751,12 +1751,47 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
     studioHdri,
   };
 
-  // Tracked collections for cutaway toggle & disposal
+  // Tracked collections for cutaway toggle, RTX transmission toggle & disposal
   const acrylicMeshes = new Set();
   const acrylicMaterials = new Set();
+  const transmissiveEntries = new Map();
   const createdMaterials = new Set();
   let isCutaway = false;
+  let rtxMaterialQuality = true;
   let currentPreset = "garage";
+
+  function registerTransmissiveMaterial(mat, { rtxTransmission = 0.86, fastOpacity = 0.18 } = {}) {
+    if (!mat) return mat;
+    transmissiveEntries.set(mat, { rtxTransmission, fastOpacity });
+    if (!rtxMaterialQuality) {
+      mat.transmission = 0.0;
+      mat.opacity = fastOpacity;
+      mat.transparent = true;
+      mat.depthWrite = false;
+      mat.needsUpdate = true;
+    }
+    return mat;
+  }
+
+  function setRtxMaterialQuality(enabled) {
+    rtxMaterialQuality = Boolean(enabled);
+    for (const [mat, cfg] of transmissiveEntries.entries()) {
+      if (!mat) continue;
+      if (rtxMaterialQuality) {
+        mat.transmission = cfg.rtxTransmission;
+        mat.opacity = 1.0;
+        mat.transparent = true;
+        mat.depthWrite = true;
+      } else {
+        mat.transmission = 0.0;
+        mat.opacity = cfg.fastOpacity;
+        mat.transparent = true;
+        mat.depthWrite = false;
+      }
+      mat.needsUpdate = true;
+    }
+    return rtxMaterialQuality;
+  }
 
   function trackMat(mat) {
     createdMaterials.add(mat);
@@ -1837,6 +1872,10 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
       side: opts.side ?? THREE.FrontSide,
     });
     acrylicMaterials.add(mat);
+    registerTransmissiveMaterial(mat, {
+      rtxTransmission: opts.transmission ?? 0.86,
+      fastOpacity: clamp(0.18 * scaleClamped, 0.12, 0.24),
+    });
     return trackMat(mat);
   }
 
@@ -2069,6 +2108,7 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
     createdMaterials.clear();
     acrylicMeshes.clear();
     acrylicMaterials.clear();
+    transmissiveEntries.clear();
     for (const tex of Object.values(textures)) {
       if (tex && typeof tex.dispose === "function") tex.dispose();
     }
@@ -2085,6 +2125,9 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
     createAluMaterial,
     createAcrylicMaterial,
     registerAcrylicMesh,
+    registerTransmissiveMaterial,
+    setRtxMaterialQuality,
+    getRtxMaterialQuality: () => rtxMaterialQuality,
     setEnvironmentPreset,
     getEnvironmentPreset,
     setCutaway,

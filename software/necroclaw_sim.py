@@ -37,7 +37,7 @@ from necroclaw_machine import (
 )
 
 DEFAULT_PORT = 8088
-SIM_HZ = 60.0
+SIM_HZ = 120.0
 APP_BROWSERS = (
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -65,25 +65,40 @@ def bind_api_server(machine: NecroClawMachine, host: str = "127.0.0.1", preferre
 
 
 def start_sim_thread(machine: NecroClawMachine, stop_event: threading.Event, hz: float = SIM_HZ) -> threading.Thread:
-    """Start daemon 60 Hz physics simulation loop."""
+    """Start daemon 120 Hz physics simulation loop with 1 ms Windows timer resolution."""
     period = 1.0 / hz
 
     def _loop() -> None:
-        last_ts = time.monotonic()
-        next_tick = last_ts + period
-        while not stop_event.is_set():
-            now = time.monotonic()
-            dt = min(0.05, max(0.001, now - last_ts))
-            last_ts = now
-            machine.step_sim(dt)
-            sleep_for = next_tick - time.monotonic()
-            if sleep_for > 0:
-                stop_event.wait(sleep_for)
-                next_tick += period
-            else:
-                next_tick = time.monotonic() + period
+        winmm = None
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                winmm = ctypes.windll.winmm
+                winmm.timeBeginPeriod(1)
+            except Exception:
+                winmm = None
+        try:
+            last_ts = time.monotonic()
+            next_tick = last_ts + period
+            while not stop_event.is_set():
+                now = time.monotonic()
+                dt = min(0.05, max(0.001, now - last_ts))
+                last_ts = now
+                machine.step_sim(dt)
+                sleep_for = next_tick - time.monotonic()
+                if sleep_for > 0:
+                    stop_event.wait(sleep_for)
+                    next_tick += period
+                else:
+                    next_tick = time.monotonic() + period
+        finally:
+            if winmm is not None:
+                try:
+                    winmm.timeEndPeriod(1)
+                except Exception:
+                    pass
 
-    t = threading.Thread(target=_loop, name="necroclaw-sim-60hz", daemon=True)
+    t = threading.Thread(target=_loop, name="necroclaw-sim-120hz", daemon=True)
     t.start()
     return t
 

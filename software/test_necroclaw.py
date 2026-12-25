@@ -23,6 +23,7 @@ import json
 import math
 import struct
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -412,14 +413,35 @@ def test_step_registration_and_kinematics() -> None:
         )
 
         # 6. Drivetrain radians & showcase hero prizes (kind + rx, ry, rz) in sim_state
-        for k in ("spool_rad", "pulley_x_rad", "pulley_d_rad", "wheel_x_rad", "wheel_d_rad", "screw_rad"):
-            assert k in st and isinstance(st[k], (int, float)), f"sim_state missing {k}"
+        for k in ("spool_rad", "pulley_x_rad", "pulley_d_rad", "wheel_x_rad", "wheel_d_rad", "screw_rad", "boot_id", "vx", "vd", "vy", "ve"):
+            assert k in st, f"sim_state missing {k}"
+        # Keep-alive GET /api/v1/sim_state must be sub-5ms (TCP_NODELAY + cached LCD b64)
+        t0 = time.perf_counter()
+        for _ in range(20):
+            get_keepalive("/api/v1/sim_state")
+        avg_ms = ((time.perf_counter() - t0) * 1000.0) / 20.0
+        assert avg_ms < 5.0, f"Expected keep-alive sim_state < 5.0 ms, got {avg_ms:.2f} ms"
         assert abs(st["spool_rad"] - (m.y / 18.0)) < 1e-3
         assert abs(st["pulley_x_rad"] - (m.x / 6.3661977)) < 1e-2
         assert abs(st["pulley_d_rad"] - (m.d / 6.3661977)) < 1e-2
         assert abs(st["wheel_x_rad"] - (m.x / 10.5)) < 1e-2
         assert abs(st["wheel_d_rad"] - (m.d / 10.5)) < 1e-2
         assert abs(st["screw_rad"] - ((m.e / 8.0) * 2.0 * math.pi)) < 1e-2
+
+        # Continuous jog_vel auto-starts PLAY and produces non-zero velocity/sway
+        body_jv = json.dumps({"action": "jog_vel", "vx": 1.0, "vd": 0.5, "auto_start": True}).encode("utf-8")
+        conn.request("POST", "/api/v1/sim_input", body=body_jv, headers={"Content-Type": "application/json", "Content-Length": str(len(body_jv)), "Connection": "keep-alive"})
+        r_jv = conn.getresponse()
+        r_jv.read()
+        assert r_jv.status == 200
+        m.game_mode = "ATTRACT"
+        m.drop_phase = "IDLE"
+        m.y = m.ty = 0.0
+        m.set_jog_velocity(1.0, 0.5, auto_start=True)
+        assert m.game_mode == "PLAY"
+        m.step_sim(0.05)
+        assert abs(m._prev_vx) > 10.0 and abs(m.swing_x) > 0.01, f"Expected continuous jog velocity & sway, got vx={m._prev_vx}, swing_x={m.swing_x}"
+        m.set_jog_velocity(0.0, 0.0, auto_start=False)
 
         expected_kinds = {"gachapon", "chrome_skull", "silk_spool", "zombie_duck", "mystery_cube", "trophy"}
         found_kinds = {p["kind"] for p in st["prizes"]}

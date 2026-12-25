@@ -118,6 +118,8 @@ function readInitialMode() {
   try {
     const params = new URLSearchParams(window.location.search);
     const m = (params.get("mode") || "").toLowerCase();
+    const r = (params.get("rtx") || "").toLowerCase();
+    if (m === "fast" || m === "off" || r === "0" || r === "false" || r === "off") return "fast";
     if (m === "pathtrace" || m === "pt") return "pathtrace";
   } catch {
     // Ignore non-browser environments
@@ -264,7 +266,7 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
             distanceExponent: 1.8,
             thickness: 0.85,
             scale: 1.0,
-            samples: 10,
+            samples: 6,
             distanceFallOff: 1.0,
             screenSpaceRadius: false,
           });
@@ -277,7 +279,7 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
             radius: 4,
             radiusExponent: 1.0,
             rings: 2,
-            samples: 10,
+            samples: 6,
           });
         }
         composer.addPass(gtaoPass);
@@ -676,8 +678,17 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
   }
 
   function setMode(nextMode) {
-    const target = nextMode === "pathtrace" ? "pathtrace" : "realtime";
+    let target = "realtime";
+    if (nextMode === "fast" || nextMode === "off") target = "fast";
+    else if (nextMode === "pathtrace") target = "pathtrace";
     requestedMode = target;
+    if (target === "fast") {
+      effectivePathTracing = false;
+      currentSamples = 0;
+      lastReportedSample = -1;
+      emitStatus("RTX OFF (Turbo)");
+      return;
+    }
     if (target === "realtime") {
       effectivePathTracing = false;
       currentSamples = 0;
@@ -694,6 +705,16 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
         emitStatus("Path-Tracing (BVH)…");
       }
     });
+  }
+
+  function toggleRtx() {
+    setMode(requestedMode === "fast" ? "realtime" : "fast");
+    return requestedMode;
+  }
+
+  function togglePathTrace() {
+    setMode(requestedMode === "pathtrace" ? "realtime" : "pathtrace");
+    return requestedMode;
   }
 
   function setAutoPt(enabled) {
@@ -738,6 +759,13 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
 
   function render() {
     if (disposed) return;
+
+    // Turbo / RTX OFF: direct single-pass WebGL render (skips SSR, GTAO, Bloom, SMAA, Auto-PT)
+    if (requestedMode === "fast") {
+      effectivePathTracing = false;
+      renderer.render(scene, camera);
+      return;
+    }
 
     const now = performance.now();
     syncCameraMotion();
@@ -872,13 +900,17 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
   }
 
   function captureScreenshot(filename) {
-    const modeTag = effectivePathTracing ? `pt-${currentSamples}spp` : "rtx";
+    const modeTag = requestedMode === "fast"
+      ? "fast"
+      : (effectivePathTracing ? `pt-${currentSamples}spp` : "rtx");
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const outName = filename || `necroclaw-${modeTag}-${stamp}.png`;
 
     // Render synchronously right before grabbing WebGL backbuffer in the same tick
     try {
-      if (effectivePathTracing && pathTracer && !pathTracer.isCompiling) {
+      if (requestedMode === "fast") {
+        renderer.render(scene, camera);
+      } else if (effectivePathTracing && pathTracer && !pathTracer.isCompiling) {
         pathTracer.renderSample();
         const rawSamples = Number(pathTracer.samples);
         if (Number.isFinite(rawSamples)) currentSamples = Math.floor(rawSamples);
@@ -983,6 +1015,8 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
   if (requestedMode === "pathtrace") {
     lastMotionTime = performance.now() - MOTION_SETTLE_MS;
     initPathTracer();
+  } else if (requestedMode === "fast") {
+    emitStatus("RTX OFF (Turbo)");
   } else {
     emitStatus(gpuInfo.isSoftwareGl ? "Software GL (lite post)" : "Realtime RTX ready");
   }
@@ -990,6 +1024,9 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
   return {
     getMode: () => requestedMode,
     setMode,
+    toggleRtx,
+    togglePathTrace,
+    isRtxEnabled: () => requestedMode !== "fast",
     setAutoPt,
     isAutoPt: () => autoPt,
     isPathTracing: () => effectivePathTracing,

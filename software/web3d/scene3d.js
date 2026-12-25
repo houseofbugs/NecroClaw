@@ -85,6 +85,7 @@ function makeFallbackCanvasRenderer(container, onStats) {
     setCameraPreset() {},
     setLcdTheme() {},
     toggleRayTrace() {},
+    toggleRtx() {},
     toggleAutoPt() {},
     toggleEnvironment() {},
     toggleCutaway() {},
@@ -173,7 +174,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     let renderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: false, // SMAA / path-tracer handles AA crisply
+        antialias: true, // Free MSAA in direct RTX OFF mode (composer keeps non-MSAA target)
         powerPreference: "high-performance",
         preserveDrawingBuffer: false,
       });
@@ -626,6 +627,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     addOpaq(lcdFace, 4.0, 2.0, 42.0, 37.0, -2.0, lcdYCenter, bezelSilverMat);
 
     let lcdTexture = null;
+    let lcdCanvasRef = null;
     const lcdScreenMat = new THREE.MeshStandardMaterial({
       color: 0x0d150c,
       emissive: 0xffffff,
@@ -659,6 +661,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
 
     function bindLcdCanvas(canvas) {
       if (!canvas) return;
+      lcdCanvasRef = canvas;
       if (lcdTexture) lcdTexture.dispose();
       lcdTexture = new THREE.CanvasTexture(canvas);
       lcdTexture.magFilter = THREE.NearestFilter;
@@ -668,6 +671,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       lcdScreenMat.map = lcdTexture;
       lcdScreenMat.emissiveMap = lcdTexture;
       lcdScreenMat.needsUpdate = true;
+      canvas._lcdDirty = true;
     }
     if (pendingLcdCanvas) bindLcdCanvas(pendingLcdCanvas);
 
@@ -881,6 +885,12 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     });
     rtx.setSsrSelects(pbr.envMeshes);
     rtx.setNonPhysicalHelpers([keepoutGroup]);
+    // Sync acrylic/gachapon transmission immediately (supports ?mode=fast / ?rtx=0)
+    pbr.setRtxMaterialQuality(rtx.isRtxEnabled());
+
+    let currentFps = 0;
+    let fpsFrames = 0;
+    let fpsLastMs = performance.now();
 
     const pushUiStatus = () => {
       if (onRenderStatus) {
@@ -888,6 +898,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
           mode: rtx.getMode(),
           samples: rtx.getSamples(),
           gpuName: rtx.getGpuName(),
+          fps: currentFps,
           autoPt: rtx.isAutoPt(),
           env: pbr.getEnvironmentPreset(),
           cutaway: pbr.getCutaway(),
@@ -895,39 +906,155 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       }
     };
 
-    // --- Live Simulation State Sync ---
+    // --- Live Simulation State Sync + Sub-Frame 60-240 FPS Interpolation ---
     let latestState = null;
     let lastSig = "";
     let hadFirstState = false;
     let hasAppliedLed = false;
+    let stateRecvMs = performance.now();
+    let isMovingVisually = false;
+
+    const kinTarget = { x: 0, d: 0, y: 0, e: 0, swingX: 0, swingD: 0, paddleDeg: 0, vx: 0, vd: 0, vy: 0, ve: 0 };
+    const kinVis = { x: 0, d: 0, y: 0, e: 0, swingX: 0, swingD: 0, paddleDeg: 0 };
+    const prizeStates = new Map(); // id -> { mesh, tx, td, tz, trx, try, trz, cx, cd, cz, crx, cry, crz, visible, active }
+    const _kinPose = { x: 0, d: 0, y: 0, swing_x: 0, swing_d: 0, wheel_x_rad: 0, wheel_d_rad: 0, pulley_x_rad: 0, pulley_d_rad: 0, spool_rad: 0, screw_rad: 0 };
     const _qTmp = new THREE.Quaternion();
+
+    const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
     function applyState(st) {
       latestState = st;
       if (!st) return;
+      stateRecvMs = performance.now();
 
-      const clawX = xBase + (st.x ?? 0);
-      const clawD = dBase + (st.d ?? 0);
-      const hoistY = st.y ?? 0;
-      const gripE = st.e ?? 0;
-      const swingX = st.swing_x ?? 0;
-      const swingD = st.swing_d ?? 0;
-      const paddleDeg = st.paddle_deg ?? 0;
+      kinTarget.x = Number(st.x ?? 0);
+      kinTarget.d = Number(st.d ?? 0);
+      kinTarget.y = Number(st.y ?? 0);
+      kinTarget.e = Number(st.e ?? 0);
+      kinTarget.swingX = Number(st.swing_x ?? 0);
+      kinTarget.swingD = Number(st.swing_d ?? 0);
+      kinTarget.paddleDeg = Number(st.paddle_deg ?? 0);
+      kinTarget.vx = Number(st.vx ?? 0);
+      kinTarget.vd = Number(st.vd ?? 0);
+      kinTarget.vy = Number(st.vy ?? 0);
+      kinTarget.ve = Number(st.ve ?? 0);
 
-      // Track mechanical motion + moving prizes ONLY (do NOT include ATTRACT RGB sine pulse!)
-      let prizeMotion = "";
+      // Snap visual state instantaneously on very first packet so initial frame is exact
+      if (!hadFirstState) {
+        kinVis.x = kinTarget.x;
+        kinVis.d = kinTarget.d;
+        kinVis.y = kinTarget.y;
+        kinVis.e = kinTarget.e;
+        kinVis.swingX = kinTarget.swingX;
+        kinVis.swingD = kinTarget.swingD;
+        kinVis.paddleDeg = kinTarget.paddleDeg;
+      }
+
+      // Rotate stock Ender 3 knurled encoder knob gently with encoder menu clicks/turns
+      const knobStateKey = Number(st.sfx_seq || 0);
+      if (knobStateKey !== lastKnobKey && st.hud_mode === "MENU") {
+        lastKnobKey = knobStateKey;
+        knobGroup.rotation.y += 0.42;
+      }
+
+      // EZNeo WS2812B dynamic RGB color — skip ATTRACT sine pulse while path-tracing so samples accumulate!
+      const isPtActive = rtx.getMode() === "pathtrace" || rtx.isPathTracing();
+      if (st.rgb_color && (!hasAppliedLed || !isPtActive || st.mode !== "ATTRACT")) {
+        const c = new THREE.Color(st.rgb_color);
+        ledMat.color.copy(c);
+        ledMat.emissive.copy(c);
+        ezLight1.color.copy(c);
+        ezLight2.color.copy(c);
+        hasAppliedLed = true;
+      }
+
+      // Hero showcase 3D prizes — store targets for smooth per-frame interpolation
       if (Array.isArray(st.prizes)) {
+        const seen = new Set();
         for (const pr of st.prizes) {
-          if (pr.held || pr.falling) {
-            prizeMotion += `|${pr.id}:${Math.round(pr.x)}:${Math.round(pr.d)}:${Math.round(pr.z ?? 0)}`;
+          const key = pr.id ?? pr.pid;
+          seen.add(key);
+          let mesh = prizeMeshes.get(key);
+          if (!mesh) {
+            mesh = createHeroPrizeMesh({ THREE, pbr, prize: pr, key });
+            prizesGroup.add(mesh);
+            prizeMeshes.set(key, mesh);
+          }
+          const r = pr.r ?? pr.radius ?? 16.0;
+          const pz = pr.z !== undefined ? pr.z : (deckZ + r);
+          const vis = !pr.won || Boolean(pr.falling) || pz > 20;
+          const trx = pr.rx ?? 0;
+          const try_ = pr.ry ?? 0;
+          const trz = pr.rz ?? (Number(key || 0) * 1.13);
+          let ps = prizeStates.get(key);
+          if (!ps) {
+            ps = { mesh, tx: pr.x ?? 0, td: pr.d ?? 0, tz: pz, trx, try: try_, trz, cx: pr.x ?? 0, cd: pr.d ?? 0, cz: pz, crx: trx, cry: try_, crz: trz, visible: vis, active: Boolean(pr.held || pr.falling) };
+            prizeStates.set(key, ps);
+            mesh.position.set(xBase + ps.cx, dBase + ps.cd, ps.cz);
+            mesh.rotation.order = "XYZ";
+            mesh.rotation.set(ps.crx, ps.cry, ps.crz);
+          } else {
+            ps.tx = pr.x ?? 0;
+            ps.td = pr.d ?? 0;
+            ps.tz = pz;
+            ps.trx = trx;
+            ps.try = try_;
+            ps.trz = trz;
+            ps.visible = vis;
+            ps.active = Boolean(pr.held || pr.falling);
+          }
+          mesh.visible = vis;
+        }
+        for (const [id, mesh] of prizeMeshes.entries()) {
+          if (!seen.has(id)) {
+            prizesGroup.remove(mesh);
+            prizeMeshes.delete(id);
+            prizeStates.delete(id);
           }
         }
       }
-      const sig = `${Math.round(clawX * 10)}|${Math.round(clawD * 10)}|${Math.round(hoistY * 10)}|${Math.round(gripE * 20)}|${Math.round(swingX * 10)}|${Math.round(swingD * 10)}|${Math.round(paddleDeg * 10)}${prizeMotion}`;
-      if (sig !== lastSig) {
-        lastSig = sig;
-        rtx.markDirty("scene");
+
+      // Snap live-tracking camera presets once on first real state so ?cam=6 hits carriage dead-on
+      if (!hadFirstState) {
+        hadFirstState = true;
+        updateVisualKinematics(stateRecvMs, 1.0);
+        if (!userOrbited && ["2", "6", "7"].includes(String(initialCamParam))) {
+          setPreset(initialCamParam, true);
+        }
       }
+    }
+
+    function updateVisualKinematics(now, frameDt) {
+      if (!latestState) {
+        isMovingVisually = false;
+        return;
+      }
+
+      // Light dead-reckoning lead up to 24 ms between polls for silky 120-240 Hz motion
+      const leadDt = Math.min(0.024, Math.max(0, (now - stateRecvMs) * 0.001));
+      const goalX = clamp(kinTarget.x + kinTarget.vx * leadDt, 0.0, 246.0);
+      const goalD = clamp(kinTarget.d + kinTarget.vd * leadDt, 0.0, 255.0);
+      const goalY = clamp(kinTarget.y + kinTarget.vy * leadDt, 0.0, 195.0);
+      const goalE = clamp(kinTarget.e + kinTarget.ve * leadDt, 0.0, 8.4);
+
+      const alpha = 1.0 - Math.exp(-Math.min(frameDt, 0.1) * 48.0);
+      const blend = (cur, goal) => (Math.abs(goal - cur) < 0.0015 ? goal : cur + (goal - cur) * alpha);
+
+      kinVis.x = blend(kinVis.x, goalX);
+      kinVis.d = blend(kinVis.d, goalD);
+      kinVis.y = blend(kinVis.y, goalY);
+      kinVis.e = blend(kinVis.e, goalE);
+      kinVis.swingX = blend(kinVis.swingX, kinTarget.swingX);
+      kinVis.swingD = blend(kinVis.swingD, kinTarget.swingD);
+      kinVis.paddleDeg = blend(kinVis.paddleDeg, kinTarget.paddleDeg);
+
+      const clawX = xBase + kinVis.x;
+      const clawD = dBase + kinVis.d;
+      const hoistY = kinVis.y;
+      const gripE = kinVis.e;
+      const swingX = kinVis.swingX;
+      const swingD = kinVis.swingD;
+      const paddleDeg = kinVis.paddleDeg;
 
       // Move gantry (D), carriage (X), and claw pendulum pivot (X, D, yokeHomeZ - Y)
       gantryGroup.position.y = clawD + gantryDOffset;
@@ -939,11 +1066,15 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       clawPivotGroup.rotation.x = degToRad(-swingD);
 
       // Update rotating spool & all 3 GT2 pulleys strictly around their STEP shaft axes!
+      const spoolRad = hoistY / 18.0;
+      const pulleyXRad = kinVis.x / 6.3661977;
+      const pulleyDRad = kinVis.d / 6.3661977;
+      const screwRad = (gripE / 8.0) * Math.PI * 2;
       const radMap = {
-        spool_rad: st.spool_rad ?? (hoistY / 18.0),
-        pulley_x_rad: st.pulley_x_rad ?? ((st.x ?? 0) / 6.3661977),
-        pulley_d_rad: st.pulley_d_rad ?? ((st.d ?? 0) / 6.3661977),
-        screw_rad: st.screw_rad ?? ((gripE / 8.0) * Math.PI * 2),
+        spool_rad: spoolRad,
+        pulley_x_rad: pulleyXRad,
+        pulley_d_rad: pulleyDRad,
+        screw_rad: screwRad,
       };
       for (const sp of spinners) {
         const ang = radMap[sp.source] ?? 0;
@@ -962,63 +1093,60 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       // Chute paddle pivot
       paddlePivot.rotation.y = degToRad(paddleDeg);
 
-      // Rotate stock Ender 3 knurled encoder knob gently with encoder menu clicks/turns
-      const knobStateKey = Number(st.sfx_seq || 0);
-      if (knobStateKey !== lastKnobKey && st.hud_mode === "MENU") {
-        lastKnobKey = knobStateKey;
-        knobGroup.rotation.y += 0.42;
-      }
+      // Update hardware twin (V-wheels, F695 bearings, T8 leadscrew, plum coupler, GT2 belts, zero-alloc cable)
+      _kinPose.x = kinVis.x;
+      _kinPose.d = kinVis.d;
+      _kinPose.y = hoistY;
+      _kinPose.swing_x = swingX;
+      _kinPose.swing_d = swingD;
+      _kinPose.wheel_x_rad = kinVis.x / 10.5;
+      _kinPose.wheel_d_rad = kinVis.d / 10.5;
+      _kinPose.pulley_x_rad = pulleyXRad;
+      _kinPose.pulley_d_rad = pulleyDRad;
+      _kinPose.spool_rad = spoolRad;
+      _kinPose.screw_rad = screwRad;
+      hw.updateKinematics(_kinPose, { clawX, clawD, yokeTopZ: yokeZ });
 
-      // Update hardware twin (V-wheels, F695 bearings, T8 leadscrew, plum coupler, GT2 belts, coiled cable)
-      hw.updateKinematics(st, { clawX, clawD, yokeTopZ: yokeZ });
-
-      // EZNeo WS2812B dynamic RGB color — skip ATTRACT sine pulse while path-tracing so samples accumulate!
-      const isPtActive = rtx.getMode() === "pathtrace" || rtx.isPathTracing();
-      if (st.rgb_color && (!hasAppliedLed || !isPtActive || st.mode !== "ATTRACT")) {
-        const c = new THREE.Color(st.rgb_color);
-        ledMat.color.copy(c);
-        ledMat.emissive.copy(c);
-        ezLight1.color.copy(c);
-        ezLight2.color.copy(c);
-        hasAppliedLed = true;
-      }
-
-      // Hero showcase 3D prizes with tumbling rx, ry, rz
-      if (Array.isArray(st.prizes)) {
-        const seen = new Set();
-        for (const pr of st.prizes) {
-          const key = pr.id ?? pr.pid;
-          seen.add(key);
-          let mesh = prizeMeshes.get(key);
-          if (!mesh) {
-            mesh = createHeroPrizeMesh({ THREE, pbr, prize: pr, key });
-            prizesGroup.add(mesh);
-            prizeMeshes.set(key, mesh);
-          }
-          const r = pr.r ?? pr.radius ?? 16.0;
-          const pz = pr.z !== undefined ? pr.z : (deckZ + r);
-          mesh.visible = !pr.won || Boolean(pr.falling) || pz > 20;
-          mesh.position.set(xBase + (pr.x ?? 0), dBase + (pr.d ?? 0), pz);
-          mesh.rotation.order = "XYZ";
-          mesh.rotation.set(pr.rx ?? 0, pr.ry ?? 0, pr.rz ?? (Number(key || 0) * 1.13));
-        }
-        for (const [id, mesh] of prizeMeshes.entries()) {
-          if (!seen.has(id)) {
-            prizesGroup.remove(mesh);
-            prizeMeshes.delete(id);
-          }
+      // Smoothly interpolate all hero prizes
+      const alphaPrize = 1.0 - Math.exp(-Math.min(frameDt, 0.1) * 38.0);
+      const blendP = (cur, goal) => (Math.abs(goal - cur) < 0.002 ? goal : cur + (goal - cur) * alphaPrize);
+      let prizeMotion = "";
+      let anyPrizeMoving = false;
+      for (const [id, ps] of prizeStates.entries()) {
+        ps.cx = blendP(ps.cx, ps.tx);
+        ps.cd = blendP(ps.cd, ps.td);
+        ps.cz = blendP(ps.cz, ps.tz);
+        ps.crx = blendP(ps.crx, ps.trx);
+        ps.cry = blendP(ps.cry, ps.try);
+        ps.crz = blendP(ps.crz, ps.trz);
+        ps.mesh.position.set(xBase + ps.cx, dBase + ps.cd, ps.cz);
+        ps.mesh.rotation.order = "XYZ";
+        ps.mesh.rotation.set(ps.crx, ps.cry, ps.crz);
+        if (ps.active || Math.abs(ps.tx - ps.cx) > 0.05 || Math.abs(ps.td - ps.cd) > 0.05 || Math.abs(ps.tz - ps.cz) > 0.05) {
+          anyPrizeMoving = true;
+          prizeMotion += `|${id}:${Math.round(ps.cx)}:${Math.round(ps.cd)}:${Math.round(ps.cz)}`;
         }
       }
 
-      // Snap live-tracking camera presets once on first real state so ?cam=6 hits carriage dead-on
-      if (!hadFirstState) {
-        hadFirstState = true;
-        if (!userOrbited && ["2", "6", "7"].includes(String(initialCamParam))) {
-          setPreset(initialCamParam, true);
-        }
+      isMovingVisually =
+        anyPrizeMoving ||
+        Math.abs(kinTarget.vx) > 0.5 ||
+        Math.abs(kinTarget.vd) > 0.5 ||
+        Math.abs(kinTarget.vy) > 0.5 ||
+        Math.abs(kinTarget.ve) > 0.5 ||
+        Math.abs(goalX - kinVis.x) > 0.02 ||
+        Math.abs(goalD - kinVis.d) > 0.02 ||
+        Math.abs(goalY - kinVis.y) > 0.02 ||
+        Math.abs(kinTarget.swingX - swingX) > 0.02 ||
+        Math.abs(kinTarget.swingD - swingD) > 0.02;
+
+      const sig = `${Math.round(clawX * 10)}|${Math.round(clawD * 10)}|${Math.round(hoistY * 10)}|${Math.round(gripE * 20)}|${Math.round(swingX * 10)}|${Math.round(swingD * 10)}|${Math.round(paddleDeg * 10)}${prizeMotion}`;
+      if (sig !== lastSig) {
+        lastSig = sig;
+        rtx.markDirty("scene");
       }
 
-      // Keep Claw POV camera synced smoothly to live claw when preset 7 is active
+      // Keep Claw POV camera synced smoothly to live interpolated claw when preset 7 is active
       if (followClawPov) {
         const cp = cadToThree(clawX, clawD, yokeZ - 70);
         const tgt = cadToThree(clawX, clawD, deckZ);
@@ -1073,8 +1201,14 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     }
 
     function toggleRayTrace() {
-      const next = rtx.getMode() === "pathtrace" ? "realtime" : "pathtrace";
-      rtx.setMode(next);
+      rtx.togglePathTrace();
+      pbr.setRtxMaterialQuality(rtx.isRtxEnabled());
+      pushUiStatus();
+    }
+
+    function toggleRtx() {
+      rtx.toggleRtx();
+      pbr.setRtxMaterialQuality(rtx.isRtxEnabled());
       pushUiStatus();
     }
 
@@ -1121,24 +1255,37 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     let rafId = 0;
     let running = false;
     let lastFrameMs = 0;
-    function animate(now = 0) {
+    function animate(now = performance.now()) {
       if (!running) return;
       rafId = requestAnimationFrame(animate);
-      // Pause rendering when tab is hidden; pace 60 FPS focused OR during active VKB stick input, 10 FPS unfocused
       if (document.hidden) return;
-      const stickActive = Boolean(latestState?.vkb?.active);
-      const minInterval = (document.hasFocus() || stickActive) ? 16.5 : 100.0;
-      if (now - lastFrameMs < minInterval) return;
+      const activeNow = document.hasFocus() || Boolean(latestState?.vkb?.active) || isMovingVisually;
+      if (!activeNow && lastFrameMs > 0 && now - lastFrameMs < 66.0) return;
+      const frameDt = lastFrameMs > 0 ? Math.min(0.1, Math.max(0.001, (now - lastFrameMs) * 0.001)) : 1.0 / 60.0;
       lastFrameMs = now;
+
+      updateVisualKinematics(now, frameDt);
+
       if (camGoal) {
         camera.position.lerp(camGoal.pos, 0.14);
         controls.target.lerp(camGoal.target, 0.14);
         rtx.markDirty("camera");
         if (camera.position.distanceTo(camGoal.pos) < 0.015) camGoal = null;
       }
-      if (lcdTexture) lcdTexture.needsUpdate = true;
+      if (lcdTexture && lcdCanvasRef?._lcdDirty) {
+        lcdTexture.needsUpdate = true;
+        lcdCanvasRef._lcdDirty = false;
+      }
       controls.update();
       rtx.render();
+
+      fpsFrames++;
+      if (now - fpsLastMs >= 400) {
+        currentFps = (fpsFrames * 1000) / Math.max(1, now - fpsLastMs);
+        fpsFrames = 0;
+        fpsLastMs = now;
+        if (!rtx.isPathTracing()) pushUiStatus();
+      }
     }
 
     loadAllStls();
@@ -1158,6 +1305,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       setCameraPreset: (id) => setPreset(id, false),
       setLcdTheme,
       toggleRayTrace,
+      toggleRtx,
       toggleAutoPt,
       toggleEnvironment,
       toggleCutaway,
@@ -1176,6 +1324,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     setCameraPreset(id) { pendingPreset = id; if (active) active.setCameraPreset(id); },
     setLcdTheme(a) { pendingAmber = a; if (active) active.setLcdTheme(a); },
     toggleRayTrace() { if (active) active.toggleRayTrace(); },
+    toggleRtx() { if (active) active.toggleRtx(); },
     toggleAutoPt() { if (active) active.toggleAutoPt(); },
     toggleEnvironment() { if (active) active.toggleEnvironment(); },
     toggleCutaway() { if (active) active.toggleCutaway(); },

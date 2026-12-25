@@ -1254,15 +1254,69 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
   frameGroup.add(hoistBeltL, hoistBeltR);
   beltMeshes.push(hoistBeltL, hoistBeltR);
 
-  // --- 8. Dynamic Sagging Coiled Motor Cable (carriage clip -> claw NEMA-17 JST) ---
-  let cableMesh = null;
-  let lastCableKey = "";
+  // --- 8. Dynamic Sagging Coiled Motor Cable (zero-allocation persistent BufferGeometry) ---
+  // Parented to frameGroup and translated rigidly to (clawWorldX, clawWorldD, 0) so
+  // horizontal X/D claw motion performs ZERO geometry rebuilds or allocations!
+  const CABLE_SEG_T = 120;
+  const CABLE_SEG_R = 6;
+  const CABLE_TUBE_R = 1.65;
+  const cableVertCount = (CABLE_SEG_T + 1) * CABLE_SEG_R;
+  const cablePosArr = new Float32Array(cableVertCount * 3);
+  const cableNormArr = new Float32Array(cableVertCount * 3);
+  const cableIdx = [];
+  for (let i = 0; i < CABLE_SEG_T; i++) {
+    const row0 = i * CABLE_SEG_R;
+    const row1 = (i + 1) * CABLE_SEG_R;
+    for (let j = 0; j < CABLE_SEG_R; j++) {
+      const jn = (j + 1) % CABLE_SEG_R;
+      const a = row0 + j;
+      const b = row1 + j;
+      const c = row1 + jn;
+      const d = row0 + jn;
+      cableIdx.push(a, b, d, b, c, d);
+    }
+  }
+  const cableGeo = new THREE.BufferGeometry();
+  const cablePosAttr = new THREE.BufferAttribute(cablePosArr, 3);
+  const cableNormAttr = new THREE.BufferAttribute(cableNormArr, 3);
+  cableGeo.setAttribute("position", cablePosAttr);
+  cableGeo.setAttribute("normal", cableNormAttr);
+  cableGeo.setIndex(cableIdx);
+  const cableMesh = new THREE.Mesh(cableGeo, mats.cableSheath);
+  cableMesh.name = "claw_coiled_motor_cable";
+  cableMesh.castShadow = true;
+  cableMesh.frustumCulled = false;
+  frameGroup.add(cableMesh);
 
+  let lastCableKey = "";
   const _vA = new THREE.Vector3();
   const _vB = new THREE.Vector3();
   const _vDir = new THREE.Vector3();
   const _vMid = new THREE.Vector3();
   const _zUp = new THREE.Vector3(0, 0, 1);
+
+  const _cStart = new THREE.Vector3();
+  const _cEnd = new THREE.Vector3();
+  const _cCtrl1 = new THREE.Vector3();
+  const _cCtrl2 = new THREE.Vector3();
+  const _cSpine = new THREE.CubicBezierCurve3(_cStart, _cCtrl1, _cCtrl2, _cEnd);
+  const _cBase = new THREE.Vector3();
+  const _cTan = new THREE.Vector3();
+  const _cNorm = new THREE.Vector3();
+  const _cBi = new THREE.Vector3();
+  const _cUpRef = new THREE.Vector3(1, 0, 0);
+  const _cCenterPts = new Float32Array((CABLE_SEG_T + 1) * 3);
+  const _cDir = new THREE.Vector3();
+  const _cRadN = new THREE.Vector3();
+  const _cRadB = new THREE.Vector3();
+  const _cEndOff = new THREE.Vector3();
+  const _cosRing = new Float32Array(CABLE_SEG_R);
+  const _sinRing = new Float32Array(CABLE_SEG_R);
+  for (let j = 0; j < CABLE_SEG_R; j++) {
+    const a = (j / CABLE_SEG_R) * Math.PI * 2;
+    _cosRing[j] = Math.cos(a);
+    _sinRing[j] = Math.sin(a);
+  }
 
   function updateBeltSpan(mesh, pStart, pEnd) {
     _vDir.subVectors(pEnd, pStart);
@@ -1279,50 +1333,70 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
     mesh.quaternion.setFromUnitVectors(_zUp, _vDir);
   }
 
-  function rebuildCoiledCable(startWorld, endWorld) {
-    const pts = [];
-    const spanZ = Math.max(20, startWorld.z - endWorld.z);
+  function rebuildCoiledCable(startLocal, endLocal) {
+    const spanZ = Math.max(20, startLocal.z - endLocal.z);
     const sagOut = 18 + Math.min(34, spanZ * 0.14);
-    const ctrl1 = new THREE.Vector3(startWorld.x + 28, startWorld.y + 18 + sagOut * 0.5, startWorld.z - spanZ * 0.25);
-    const ctrl2 = new THREE.Vector3(endWorld.x + 18, endWorld.y + 26 + sagOut * 0.8, endWorld.z + spanZ * 0.28);
-    const spine = new THREE.CubicBezierCurve3(startWorld, ctrl1, ctrl2, endWorld);
+    _cStart.copy(startLocal);
+    _cEnd.copy(endLocal);
+    _cCtrl1.set(startLocal.x + 28, startLocal.y + 18 + sagOut * 0.5, startLocal.z - spanZ * 0.25);
+    _cCtrl2.set(endLocal.x + 18, endLocal.y + 26 + sagOut * 0.8, endLocal.z + spanZ * 0.28);
 
     const coils = Math.max(8, Math.min(18, Math.round(spanZ / 16)));
-    const steps = coils * 10;
-    const tangent = new THREE.Vector3();
-    const normal = new THREE.Vector3();
-    const binormal = new THREE.Vector3();
-    const upRef = new THREE.Vector3(1, 0, 0);
+    for (let i = 0; i <= CABLE_SEG_T; i++) {
+      const t = i / CABLE_SEG_T;
+      _cSpine.getPoint(t, _cBase);
+      _cSpine.getTangent(t, _cTan).normalize();
+      _cNorm.crossVectors(_cTan, _cUpRef);
+      if (_cNorm.lengthSq() < 0.01) _cNorm.set(0, 1, 0);
+      _cNorm.normalize();
+      _cBi.crossVectors(_cTan, _cNorm).normalize();
 
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      const base = spine.getPoint(t);
-      spine.getTangent(t, tangent).normalize();
-      normal.crossVectors(tangent, upRef);
-      if (normal.lengthSq() < 0.01) normal.set(0, 1, 0);
-      normal.normalize();
-      binormal.crossVectors(tangent, normal).normalize();
-
-      // Fade coil radius smoothly at both connector ends
       const env = Math.sin(Math.PI * t);
-      const rCoil = (1.5 + 4.8 * env);
+      const rCoil = 1.5 + 4.8 * env;
       const angle = t * coils * Math.PI * 2;
-      base.addScaledVector(normal, Math.cos(angle) * rCoil);
-      base.addScaledVector(binormal, Math.sin(angle) * rCoil);
-      pts.push(base);
+      const ca = Math.cos(angle) * rCoil;
+      const sa = Math.sin(angle) * rCoil;
+      _cCenterPts[i * 3]     = _cBase.x + _cNorm.x * ca + _cBi.x * sa;
+      _cCenterPts[i * 3 + 1] = _cBase.y + _cNorm.y * ca + _cBi.y * sa;
+      _cCenterPts[i * 3 + 2] = _cBase.z + _cNorm.z * ca + _cBi.z * sa;
     }
 
-    const curve = new THREE.CatmullRomCurve3(pts);
-    const newGeo = new THREE.TubeGeometry(curve, Math.min(220, steps), 1.65, 6, false);
-    if (!cableMesh) {
-      cableMesh = new THREE.Mesh(newGeo, mats.cableSheath);
-      cableMesh.name = "claw_coiled_motor_cable";
-      cableMesh.castShadow = true;
-      frameGroup.add(cableMesh);
-    } else {
-      cableMesh.geometry.dispose();
-      cableMesh.geometry = newGeo;
+    for (let i = 0; i <= CABLE_SEG_T; i++) {
+      const ip = i > 0 ? i - 1 : i;
+      const inx = i < CABLE_SEG_T ? i + 1 : i;
+      const cx = _cCenterPts[i * 3];
+      const cy = _cCenterPts[i * 3 + 1];
+      const cz = _cCenterPts[i * 3 + 2];
+      _cDir.set(
+        _cCenterPts[inx * 3] - _cCenterPts[ip * 3],
+        _cCenterPts[inx * 3 + 1] - _cCenterPts[ip * 3 + 1],
+        _cCenterPts[inx * 3 + 2] - _cCenterPts[ip * 3 + 2],
+      ).normalize();
+      _cRadN.crossVectors(_cDir, _cUpRef);
+      if (_cRadN.lengthSq() < 0.01) _cRadN.set(0, 1, 0);
+      _cRadN.normalize();
+      _cRadB.crossVectors(_cDir, _cRadN).normalize();
+
+      const baseV = i * CABLE_SEG_R * 3;
+      for (let j = 0; j < CABLE_SEG_R; j++) {
+        const cj = _cosRing[j];
+        const sj = _sinRing[j];
+        const nx = _cRadN.x * cj + _cRadB.x * sj;
+        const ny = _cRadN.y * cj + _cRadB.y * sj;
+        const nz = _cRadN.z * cj + _cRadB.z * sj;
+        const off = baseV + j * 3;
+        cableNormArr[off]     = nx;
+        cableNormArr[off + 1] = ny;
+        cableNormArr[off + 2] = nz;
+        cablePosArr[off]     = cx + nx * CABLE_TUBE_R;
+        cablePosArr[off + 1] = cy + ny * CABLE_TUBE_R;
+        cablePosArr[off + 2] = cz + nz * CABLE_TUBE_R;
+      }
     }
+
+    cablePosAttr.needsUpdate = true;
+    cableNormAttr.needsUpdate = true;
+    cableGeo.computeBoundingSphere();
   }
 
   // --- Dynamic Kinematics Updater ---
@@ -1395,16 +1469,18 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
     const hoistSpanLen = Math.max(16.0, Math.abs(spZ - yokeTopZ));
     for (const mp of hoistBeltMat.maps) mp.repeat.x = hoistSpanLen / 32.0;
 
-    // 6. Dynamic coiled motor cable (rebuild only when delta exceeds threshold to save GPU/BVH churn)
-    const cableKey = `${Math.round(clawWorldX)},${Math.round(clawWorldD)},${Math.round(y * 2)},${Math.round(swingX * 3)},${Math.round(swingD * 3)}`;
+    // 6. Dynamic coiled motor cable — rigidly translated with (clawWorldX, clawWorldD)
+    // so horizontal X/D claw motion triggers ZERO geometry updates!
+    cableMesh.position.set(clawWorldX, clawWorldD, 0);
+    const cableKey = `${Math.round(y * 2)},${Math.round(swingX * 3)},${Math.round(swingD * 3)}`;
     if (cableKey !== lastCableKey) {
       lastCableKey = cableKey;
-      const startW = new THREE.Vector3(clawWorldX + 26.0, clawWorldD + 30.0, 528.0);
-      const endOffset = clawMotorJstLocalAnchor.clone().applyQuaternion(_quatSwing);
-      const endW = new THREE.Vector3(clawWorldX + endOffset.x, clawWorldD + endOffset.y, yokeTopZ + endOffset.z);
-      if (anchors?.cableStart) startW.set(anchors.cableStart[0], anchors.cableStart[1], anchors.cableStart[2]);
-      if (anchors?.cableEnd) endW.set(anchors.cableEnd[0], anchors.cableEnd[1], anchors.cableEnd[2]);
-      rebuildCoiledCable(startW, endW);
+      const startLocal = _vA.set(26.0, 30.0, 528.0);
+      _cEndOff.copy(clawMotorJstLocalAnchor).applyQuaternion(_quatSwing);
+      const endLocal = _vB.set(_cEndOff.x, _cEndOff.y, yokeTopZ + _cEndOff.z);
+      if (anchors?.cableStart) startLocal.set(anchors.cableStart[0] - clawWorldX, anchors.cableStart[1] - clawWorldD, anchors.cableStart[2]);
+      if (anchors?.cableEnd) endLocal.set(anchors.cableEnd[0] - clawWorldX, anchors.cableEnd[1] - clawWorldD, anchors.cableEnd[2]);
+      rebuildCoiledCable(startLocal, endLocal);
     }
   }
 
@@ -1457,7 +1533,7 @@ function makePrizeBaseMaterial(THREE, colorHex, opts = {}) {
   });
 }
 
-function buildGachapon(THREE, r, accentColor) {
+function buildGachapon(THREE, r, accentColor, pbr = null) {
   const g = new THREE.Group();
   g.name = "prize_gachapon";
 
@@ -1510,6 +1586,7 @@ function buildGachapon(THREE, r, accentColor) {
     attenuationDistance: 40.0,
     envMapIntensity: 1.85,
   });
+  pbr?.registerTransmissiveMaterial?.(domeMat, { rtxTransmission: 0.90, fastOpacity: 0.24 });
   const topGeo = new THREE.SphereGeometry(r, 30, 18, 0, Math.PI * 2, 0, Math.PI / 2);
   topGeo.rotateX(Math.PI / 2);
   const top = new THREE.Mesh(topGeo, domeMat);
@@ -1854,7 +1931,7 @@ export function createHeroPrizeMesh({ THREE, pbr = null, prize = {}, key = "" })
 
   let mesh;
   if (rawKind === "gachapon" || rawKind === "capsule") {
-    mesh = buildGachapon(THREE, r, color);
+    mesh = buildGachapon(THREE, r, color, pbr);
   } else if (rawKind === "chrome_skull" || rawKind === "skull") {
     mesh = buildChromeSkull(THREE, r, color);
   } else if (rawKind === "silk_spool" || rawKind === "spool") {
@@ -1869,7 +1946,7 @@ export function createHeroPrizeMesh({ THREE, pbr = null, prize = {}, key = "" })
     // Deterministic fallback cycling across the 6 hero designs
     const kinds = [buildGachapon, buildChromeSkull, buildSilkSpool, buildZombieDuck, buildMysteryCube, buildTrophy];
     const hash = Math.abs(String(key || prize.id || "0").split("").reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 0));
-    mesh = kinds[hash % kinds.length](THREE, r, color);
+    mesh = kinds[hash % kinds.length](THREE, r, color, pbr);
   }
 
   mesh.userData = { prizeKey: key, prizeKind: rawKind, isHeroPrize: true, hasPbr: Boolean(pbr) };

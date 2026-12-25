@@ -100,6 +100,10 @@
       border-color: rgba(255, 186, 59, 0.72);
       box-shadow: 0 8px 26px rgba(255, 186, 59, 0.14);
     }
+    #rtx-badge.rtx-off {
+      border-color: rgba(132, 160, 144, 0.48);
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+    }
     .rtx-top {
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
       font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: 0.05em;
@@ -111,6 +115,9 @@
     }
     #rtx-badge.pathtrace .rtx-dot {
       background: var(--amber); box-shadow: 0 0 9px var(--amber);
+    }
+    #rtx-badge.rtx-off .rtx-dot {
+      background: #6c8594; box-shadow: 0 0 8px rgba(108, 133, 148, 0.65);
     }
     .conv-track {
       width: 100%; height: 3px; border-radius: 99px;
@@ -403,7 +410,8 @@
     </div>
 
     <div class="rtx-controls">
-      <button class="rtx-btn" id="btn-raytrace" title="Toggle GPU Path Tracing (R)">RAY TRACE (R)</button>
+      <button class="rtx-btn active-green" id="btn-rtx" title="Toggle Ray Tracing & RTX Post-Processing Off/On for Max FPS (R)">RTX: ON (R)</button>
+      <button class="rtx-btn" id="btn-raytrace" title="Toggle GPU Path Tracing (T)">PATH TRACE (T)</button>
       <button class="rtx-btn" id="btn-autopt" title="Auto Path-Trace When Idle">AUTO-PT</button>
       <button class="rtx-btn" id="btn-world" title="Toggle Garage / Studio Environment (G)">WORLD: GARAGE</button>
       <button class="rtx-btn" id="btn-glass" title="Toggle Acrylic Glass / Cutaway (C)">GLASS: ON</button>
@@ -514,7 +522,7 @@
     <button class="cam-btn" id="mute-btn" title="Toggle WebAudio Piezo SFX">🔊 SFX</button>
   </div>
 
-  <div class="kbd-hint">VKB Stick: Move · Trigger: Start/Drop · WASD/Arrows: Jog · Space: Drop · Q/E/↵: Enc · P: Chute · R: RTX · G: World · C: Glass · 1-7/0: Cam</div>
+  <div class="kbd-hint">VKB Stick: Move · Trigger: Start/Drop · WASD/Arrows: Hold · Space: Drop · Q/E/↵: Enc · P: Chute · R: RTX On/Off · T: Path Trace · G: World · C: Glass · 1-7/0: Cam</div>
 
   <script type="module">
     import { createHudAudio } from "./web3d/hud_audio.js";
@@ -558,6 +566,7 @@
         highlightCam(id);
       },
       onLcdTheme: (isAmber) => sceneApi.setLcdTheme(isAmber),
+      onToggleRtx: () => sceneApi.toggleRtx(),
       onToggleRayTrace: () => sceneApi.toggleRayTrace(),
       onToggleAutoPt: () => sceneApi.toggleAutoPt(),
       onToggleWorld: () => sceneApi.toggleEnvironment(),

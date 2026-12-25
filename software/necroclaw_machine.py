@@ -174,8 +174,9 @@ VKB_PID_NAMES = {
     0x0201: "VKB EVO L",
 }
 VKB_DEADZONE = 0.06
-VKB_EXPO = 1.45
-MAX_ANALOG_SPEED_MM_S = 125.0
+VKB_EXPO = 1.25
+MAX_ANALOG_SPEED_MM_S = 180.0
+JOG_CONT_SPEED_MM_S = 170.0
 
 
 class VkbWinmmPoller:
@@ -615,6 +616,16 @@ class NecroClawMachine:
     vkb_native: bool = False
     _vkb_poller: VkbWinmmPoller = field(default_factory=VkbWinmmPoller, repr=False)
 
+    # Low-latency sim/HUD state caching & continuous keyboard/D-pad jog
+    boot_id: str = field(default_factory=lambda: f"{time.time_ns():x}")
+    _jog_vx_norm: float = 0.0
+    _jog_vd_norm: float = 0.0
+    _jog_vel_until: float = 0.0
+    _lcd_fb_snap: bytes = field(default=b"", repr=False)
+    _lcd_b64_cache: str = field(default="", repr=False)
+    _last_lcd_render_t: float = -1.0
+    _last_lcd_sig: tuple = field(default=(), repr=False)
+
     @property
     def sfx_name(self) -> str:
         return self.last_sfx
@@ -623,9 +634,16 @@ class NecroClawMachine:
         self.last_sfx = name
         self.sfx_seq += 1
 
+    def _get_cached_lcd_b64(self) -> str:
+        snap = bytes(self.fb.buf)
+        if snap != self._lcd_fb_snap or not self._lcd_b64_cache:
+            self._lcd_fb_snap = snap
+            self._lcd_b64_cache = base64.b64encode(self.fb.pack_bytes()).decode("ascii")
+        return self._lcd_b64_cache
+
     def pack_lcd_b64(self) -> str:
         with self.lock:
-            return base64.b64encode(self.fb.pack_bytes()).decode("ascii")
+            return self._get_cached_lcd_b64()
 
     def _surface_z_at_world(self, wx: float, wd: float) -> float:
         """Return support surface height Z (mm) in CAD world coords."""
@@ -940,6 +958,42 @@ class NecroClawMachine:
                 self.emit_sfx("FAULT")
                 self.log_uart(f"ESP32> {source.upper()} DROP BLOCKED (CHUTE KEEPOUT)")
             return ok, err
+
+    def set_jog_velocity(self, vx_norm: float, vd_norm: float, auto_start: bool = True) -> tuple[bool, str]:
+        """Set normalized continuous XY jog velocity for held keyboard / HUD D-pad."""
+        vx = max(-1.0, min(1.0, float(vx_norm)))
+        vd = max(-1.0, min(1.0, float(vd_norm)))
+        mag = math.hypot(vx, vd)
+        if mag > 1.0:
+            vx /= mag
+            vd /= mag
+        with self.lock:
+            if abs(vx) > 0.001 or abs(vd) > 0.001:
+                if (
+                    auto_start
+                    and self.game_mode in ("ATTRACT", "WIN", "MISS")
+                    and self.drop_phase == "IDLE"
+                    and self.homed
+                    and not self.estop
+                ):
+                    if self.hud_mode == "BOOT":
+                        self.boot_until = self.sim_time
+                    self.player = self.queue.popleft() if self.queue else "operator"
+                    self.turn_deadline = self.sim_time + self.turn_seconds
+                    self.tx, self.td = self.x, self.d
+                    self.game_mode = "PLAY"
+                    if self.hud_mode != "MENU":
+                        self.hud_mode = "PLAY"
+                    self.emit_sfx("COIN")
+                    self.log_uart(f"ESP32> JOG START PLAY ({self.player})")
+                self._jog_vx_norm = vx
+                self._jog_vd_norm = vd
+                self._jog_vel_until = self.sim_time + 0.45
+            else:
+                self._jog_vx_norm = 0.0
+                self._jog_vd_norm = 0.0
+                self._jog_vel_until = 0.0
+            return True, "ok"
 
     def apply_analog_stick(self, ax: float, ay: float, dt: float) -> None:
         """Apply proportional 60 Hz analog gantry deflection (-1..+1, USB HID Y inverted)."""
@@ -1618,6 +1672,9 @@ class NecroClawMachine:
             if self.hud_mode == "BOOT" and self.sim_time >= self.boot_until:
                 self.hud_mode = "FAULT" if self.estop else "ATTRACT"
 
+            # Capture BEFORE VKB / continuous jog updates so physics computes true velocity
+            prev_x, prev_d, prev_y, prev_e = self.x, self.d, self.y, self.e
+
             # Native Windows winmm VKB flight stick polling (only when /sim3d client is visible)
             if self.vkb_enabled and self.sim_time <= self._client_visible_until:
                 native_ok, devs, ax, ay, trig = self._vkb_poller.poll()
@@ -1636,7 +1693,17 @@ class NecroClawMachine:
                 self.vkb_x = 0.0
                 self.vkb_y = 0.0
 
-            prev_x, prev_d, prev_y, prev_e = self.x, self.d, self.y, self.e
+            # Continuous held keyboard / D-pad velocity jog (zero discrete step stutter)
+            if self.sim_time < self._jog_vel_until:
+                if abs(self._jog_vx_norm) > 0.001 or abs(self._jog_vd_norm) > 0.001:
+                    if self.game_mode == "PLAY" and self.drop_phase == "IDLE" and self.y <= 2.0:
+                        self.x = self.tx = min(max(self.x + self._jog_vx_norm * JOG_CONT_SPEED_MM_S * dt, 0.0), X_MAX_MM)
+                        self.d = self.td = min(max(self.d + self._jog_vd_norm * JOG_CONT_SPEED_MM_S * dt, 0.0), D_MAX_MM)
+                        self._vx_cmd = 0.0
+                        self._vd_cmd = 0.0
+            else:
+                self._jog_vx_norm = 0.0
+                self._jog_vd_norm = 0.0
 
             # Smooth trapezoidal acceleration-limited X/D stepper motion (eliminates carry impulse jerk!)
             self.x, self._vx_cmd = self._move_trapezoid(self.x, self.tx, self._vx_cmd, 100.0, 320.0, dt)
@@ -1653,6 +1720,7 @@ class NecroClawMachine:
                 self.ty = 0.0
                 self.te = 0.0
                 self._finish_win()
+                self._last_lcd_render_t = self.sim_time
                 self.render_lcd()
                 return
 
@@ -1722,7 +1790,23 @@ class NecroClawMachine:
             else:
                 self.rgb_color = f"#14{int(70 + pulse * 175):02x}18"
 
-            self.render_lcd()
+            lcd_sig = (
+                self.hud_mode,
+                self.game_mode,
+                self.menu_idx,
+                self.menu_editing,
+                int(self.x),
+                int(self.d),
+                int(self.y),
+                len(self.queue),
+                self.grip_ma,
+                int(self.drop_mm),
+                self.buzzer_muted,
+            )
+            if lcd_sig != self._last_lcd_sig or (self.sim_time - self._last_lcd_render_t) >= 0.05:
+                self._last_lcd_sig = lcd_sig
+                self._last_lcd_render_t = self.sim_time
+                self.render_lcd()
 
     def render_lcd(self) -> Framebuffer128x64:
         fb = self.fb
@@ -1871,10 +1955,16 @@ class NecroClawMachine:
         with self.lock:
             tleft = max(0, int(math.ceil(self.turn_deadline - self.sim_time))) if self.game_mode == "PLAY" else 0
             return {
+                "boot_id": self.boot_id,
+                "sim_time": round(self.sim_time, 4),
                 "x": round(self.x, 3),
                 "d": round(self.d, 3),
                 "y": round(self.y, 3),
                 "e": round(self.e, 3),
+                "vx": round(self._prev_vx, 2),
+                "vd": round(self._prev_vd, 2),
+                "vy": round(self._prev_y_vel, 2),
+                "ve": round(self._prev_e_vel, 2),
                 "swing_x": round(self.swing_x, 3),
                 "swing_d": round(self.swing_d, 3),
                 "spool_rad": round(self.spool_rad, 4),
@@ -1906,7 +1996,7 @@ class NecroClawMachine:
                 "rgb_color": self.rgb_color,
                 "sfx_seq": self.sfx_seq,
                 "sfx_name": self.last_sfx,
-                "lcd_b64": base64.b64encode(self.fb.pack_bytes()).decode("ascii"),
+                "lcd_b64": self._get_cached_lcd_b64(),
                 "uart_tail": list(self.uart_log)[-12:],
                 "vkb": {
                     "enabled": self.vkb_enabled,
@@ -1963,6 +2053,8 @@ class _SimHTTPServer(ThreadingHTTPServer):
 def _make_handler(machine: NecroClawMachine):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+        wbufsize = -1
 
         def log_message(self, format, *args):  # quiet logs
             pass
@@ -1971,6 +2063,7 @@ def _make_handler(machine: NecroClawMachine):
             try:
                 if data:
                     self.wfile.write(data)
+                self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 self.close_connection = True
 
@@ -2043,11 +2136,34 @@ def _make_handler(machine: NecroClawMachine):
                 ok, pos = machine.join_queue(str(body.get("user", "viewer")))
                 self._json(200 if ok else 409, {"ok": ok, "action": action, "position": pos})
                 return
+            elif action == "jog_vel":
+                try:
+                    vx = float(body.get("vx", 0.0))
+                    vd = float(body.get("vd", 0.0))
+                    auto_start = bool(body.get("auto_start", True))
+                except (TypeError, ValueError):
+                    self._json(400, {"ok": False, "error": "bad_jog_vel"})
+                    return
+                machine.set_jog_velocity(vx, vd, auto_start=auto_start)
             elif action in ("move", "jog"):
                 ok, err = machine.move_active("operator", str(body.get("dir", "")))
                 self._json(200 if ok else 409, {"ok": ok, "action": action, "error": None if ok else err})
                 return
             elif action == "drop":
+                if body.get("auto_start") and machine.game_mode in ("ATTRACT", "WIN", "MISS"):
+                    ok, result = machine.trigger_primary_action("keyboard")
+                    self._json(
+                        200 if ok else 409,
+                        {
+                            "ok": ok,
+                            "action": action,
+                            "result": result,
+                            "mode": machine.game_mode,
+                            "hud_mode": machine.hud_mode,
+                            "sfx_seq": machine.sfx_seq,
+                        },
+                    )
+                    return
                 ok, err = machine.drop_active("operator")
                 self._json(200 if ok else 409, {"ok": ok, "action": action, "error": None if ok else err})
                 return
@@ -2120,6 +2236,10 @@ def _make_handler(machine: NecroClawMachine):
             self._cors()
             self.send_header("Content-Length", "0")
             self.end_headers()
+            try:
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                self.close_connection = True
 
         def do_GET(self):
             parsed = urlparse(self.path)
