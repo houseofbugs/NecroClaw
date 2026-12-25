@@ -1,11 +1,13 @@
 /**
- * NecroClaw 3D Simulator — Procedural PBR Micro-Textures, Physical Dielectric
- * PMMA Acrylic & Dual Switchable HDRI + Physical 3D Environments.
+ * NecroClaw 3D Simulator — 2K Photorealistic Nano Banana PBR Textures,
+ * Procedural Micro-Textures, Physical Dielectric PMMA Acrylic & Dual Switchable
+ * 4K Workshop Panorama + Studio HDRI Environments.
  *
- * 100% self-contained (Canvas/DataTexture only — zero external .hdr or images).
+ * Loads seamless 2048x2048 (2K) PBR JPEG sets + 4096x2048 equirectangular workshop
+ * panorama asynchronously from `/web3d/textures/` with instant procedural fallbacks.
  * Dual-compatible with Three.js r165 WebGLRenderer AND three-gpu-pathtracer@0.0.23:
  *   - Uses regular THREE.Mesh nodes only (NO InstancedMesh, NO Line/GridHelper)
- *   - Uses explicit equirectangular FloatType RGBA DataTexture on scene.environment
+ *   - Uses explicit EquirectangularReflectionMapping textures on scene.environment
  *   - Keeps transmission materials at opacity=1.0 for real dielectric refraction
  *   - Aligns workbench ESD mat / studio cyclorama top surface flush at Z_cad = 0
  *     (which maps to Y_three = 0 inside cadRoot Rx(-90°), scale=0.01).
@@ -1271,6 +1273,96 @@ function buildSpoolLabelTexture(THREE, colorName, accentHex) {
   return tex;
 }
 
+/** Soft neutral-white plush minky fleece procedural fallback (upgraded async to 2K Nano Banana PBR). */
+function buildPlushMinkyFallbackTextures(THREE, maxAniso) {
+  const size = 256;
+  const rng = mulberry32(0x504c5553);
+  const c = createCanvas(size, size);
+  const ctx = c.getContext("2d");
+  const img = ctx.createImageData(size, size);
+  const px = img.data;
+  const heights = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = y * size + x;
+      const nap =
+        Math.sin(x * 0.23 + Math.sin(y * 0.11) * 2.2) * 0.12 +
+        Math.cos(y * 0.27 + Math.sin(x * 0.13) * 2.0) * 0.10 +
+        (rng() - 0.5) * 0.22;
+      const hVal = clamp(0.55 + nap, 0.0, 1.0);
+      heights[idx] = hVal;
+      rough[idx] = clamp(0.84 + (0.5 - hVal) * 0.18, 0.76, 0.96);
+      const v = clamp(Math.round(224 + nap * 48), 165, 252);
+      const p4 = idx * 4;
+      px[p4] = v;
+      px[p4 + 1] = v;
+      px[p4 + 2] = v;
+      px[p4 + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const repeat = [2.2, 2.2];
+  const plushMinkyMap = new THREE.CanvasTexture(c);
+  plushMinkyMap.colorSpace = THREE.SRGBColorSpace;
+  plushMinkyMap.wrapS = THREE.RepeatWrapping;
+  plushMinkyMap.wrapT = THREE.RepeatWrapping;
+  plushMinkyMap.repeat.set(repeat[0], repeat[1]);
+  plushMinkyMap.anisotropy = maxAniso;
+  plushMinkyMap.needsUpdate = true;
+
+  return {
+    plushMinkyMap,
+    plushMinkyNormalMap: heightToNormalTexture(THREE, heights, size, size, 2.4, { anisotropy: maxAniso, repeat }),
+    plushMinkyRoughnessMap: grayscaleToDataTexture(THREE, rough, size, size, { anisotropy: maxAniso, repeat }),
+  };
+}
+
+/** Corrugated kraft / matte paperboard micro-fiber PBR set for TH3D Maker Loot Boxes. */
+function buildLootBoxTextures(THREE, maxAniso) {
+  const size = 256;
+  const rng = mulberry32(0x4c4f4f54);
+  const c = createCanvas(size, size);
+  const ctx = c.getContext("2d");
+  const img = ctx.createImageData(size, size);
+  const px = img.data;
+  const heights = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    const flute = Math.sin((y / size) * Math.PI * 2 * 24) * 0.06;
+    for (let x = 0; x < size; x++) {
+      const idx = y * size + x;
+      const fiber = (rng() - 0.5) * 0.14 + Math.sin(x * 0.35 + y * 0.12) * 0.03;
+      const hVal = clamp(0.55 + flute + fiber, 0.0, 1.0);
+      heights[idx] = hVal;
+      rough[idx] = clamp(0.84 - flute * 0.4 + (rng() - 0.5) * 0.08, 0.72, 0.94);
+      const lum = clamp(Math.round(234 + (flute + fiber) * 56), 196, 254);
+      const p4 = idx * 4;
+      px[p4] = lum;
+      px[p4 + 1] = lum;
+      px[p4 + 2] = lum;
+      px[p4 + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const lootBoxMap = new THREE.CanvasTexture(c);
+  lootBoxMap.colorSpace = THREE.SRGBColorSpace;
+  lootBoxMap.wrapS = THREE.RepeatWrapping;
+  lootBoxMap.wrapT = THREE.RepeatWrapping;
+  lootBoxMap.anisotropy = maxAniso;
+  lootBoxMap.needsUpdate = true;
+
+  return {
+    lootBoxMap,
+    lootBoxNormalMap: heightToNormalTexture(THREE, heights, size, size, 1.6, { anisotropy: maxAniso }),
+    lootBoxRoughnessMap: grayscaleToDataTexture(THREE, rough, size, size, { anisotropy: maxAniso }),
+  };
+}
+
 /** Grounded brushed-aluminum & enamel shop plaque texture ("NECROCLAW • TH3D STUDIO"). */
 function buildShopPlaqueTexture(THREE, maxAniso) {
   const w = 1024;
@@ -1383,40 +1475,40 @@ function buildHdriDataTexture(THREE, preset) {
       let b = 0;
 
       if (!isStudio) {
-        // --- Natural 4800K Workshop Overhead T8 LED HDRI ---
+        // --- Bright 4800K DSLR-Lit Maker Workshop Fallback HDRI (until 4K pano finishes loading) ---
         const sky = Math.max(0, dy);
         const floor = Math.max(0, -dy);
-        const horizon = Math.exp(-Math.pow(dy * 3.4, 2));
+        const horizon = Math.exp(-Math.pow(dy * 3.0, 2));
 
-        // Balanced workshop ambient: cool-neutral ceiling, warm butcher-block wood bounce below
-        r = 0.08 + sky * 0.10 + horizon * 0.14 + floor * 0.22;
-        g = 0.085 + sky * 0.11 + horizon * 0.14 + floor * 0.16;
-        b = 0.095 + sky * 0.13 + horizon * 0.13 + floor * 0.10;
+        // Bright airy workshop ambient: crisp 4800K ceiling, neutral walls, warm maple bounce below
+        r = 0.24 + sky * 0.22 + horizon * 0.26 + floor * 0.28;
+        g = 0.245 + sky * 0.23 + horizon * 0.265 + floor * 0.22;
+        b = 0.255 + sky * 0.25 + horizon * 0.27 + floor * 0.16;
 
         // Dual overhead 4800K T8 LED shop light tubes (crisp metallic specular reflections!)
-        const t1 = rectLightContribution(dx, dy, dz, tube1Dir, [1, 0, 0], [0, -0.23, 0.97], 1.15, 0.09, 0.04);
-        const t2 = rectLightContribution(dx, dy, dz, tube2Dir, [1, 0, 0], [0, 0.29, 0.95], 1.15, 0.09, 0.04);
-        const led = t1 * 11.4 + t2 * 9.2;
-        r += led * 0.98;
-        g += led * 0.99;
+        const t1 = rectLightContribution(dx, dy, dz, tube1Dir, [1, 0, 0], [0, -0.23, 0.97], 1.15, 0.10, 0.04);
+        const t2 = rectLightContribution(dx, dy, dz, tube2Dir, [1, 0, 0], [0, 0.29, 0.95], 1.15, 0.10, 0.04);
+        const led = t1 * 12.2 + t2 * 10.0;
+        r += led * 0.99;
+        g += led * 0.995;
         b += led * 1.00;
 
-        // Soft cool daylight garage window fill on rear-left
-        const rimL = rectLightContribution(dx, dy, dz, rimLeftDir, [0.40, 0, -0.92], [0, 1, 0], 0.72, 0.44, 0.18);
-        r += rimL * 2.1;
-        g += rimL * 2.35;
-        b += rimL * 2.65;
+        // Bright daylight garage window fill on rear-left
+        const rimL = rectLightContribution(dx, dy, dz, rimLeftDir, [0.40, 0, -0.92], [0, 1, 0], 0.78, 0.48, 0.18);
+        r += rimL * 3.2;
+        g += rimL * 3.45;
+        b += rimL * 3.80;
 
-        // Gentle warm incandescent bench task bounce from right
-        const warmR = rectLightContribution(dx, dy, dz, warmRightDir, [-0.46, 0, 0.89], [0, 1, 0], 0.56, 0.34, 0.20);
-        r += warmR * 2.4;
-        g += warmR * 1.95;
-        b += warmR * 1.45;
+        // Warm bench task fill from right
+        const warmR = rectLightContribution(dx, dy, dz, warmRightDir, [-0.46, 0, 0.89], [0, 1, 0], 0.60, 0.36, 0.20);
+        r += warmR * 2.8;
+        g += warmR * 2.45;
+        b += warmR * 2.00;
 
         // Soft neutral ceiling diffuse band separating anodized aluminum edges
-        const zenithGlow = Math.pow(sky, 3.0) * 0.65;
-        r += zenithGlow * 0.92;
-        g += zenithGlow * 0.95;
+        const zenithGlow = Math.pow(sky, 2.4) * 1.15;
+        r += zenithGlow * 0.96;
+        g += zenithGlow * 0.98;
         b += zenithGlow * 1.00;
       } else {
         // --- Dark Carbon Product Studio Cyclorama HDRI ---
@@ -1882,11 +1974,12 @@ function buildStudioEnvironment(THREE, mats) {
 // ---------------------------------------------------------------------------
 
 export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot }) {
+  // Unlock full GPU hardware anisotropy (up to 16x) for razor-sharp grazing-angle textures!
   const maxAniso = renderer?.capabilities?.getMaxAnisotropy
-    ? Math.min(8, renderer.capabilities.getMaxAnisotropy())
+    ? Math.min(16, renderer.capabilities.getMaxAnisotropy())
     : 4;
 
-  // Build all procedural textures (zero external fetches)
+  // Build instant synchronous procedural textures (zero black frames + graceful offline fallback)
   const { fdmNormalMap, fdmRoughnessMap } = buildFdmTextures(THREE, maxAniso);
   const { brushedAluNormalMap, brushedAluRoughnessMap } = buildBrushedAluTextures(THREE, maxAniso);
   const { gt2BeltMap, gt2BeltRoughnessMap, gt2BeltNormalMap, gt2BeltBumpMap } = buildGt2BeltTextures(THREE, maxAniso);
@@ -1901,6 +1994,8 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
   const { pegboardMap, pegboardNormalMap, pegboardRoughnessMap } = buildPegboardTextures(THREE, maxAniso);
   const { concreteFloorMap, concreteFloorNormalMap, concreteFloorRoughnessMap } = buildConcreteFloorTextures(THREE, maxAniso);
   const { filamentNormalMap, filamentRoughnessMap } = buildFilamentWindingsTextures(THREE, maxAniso);
+  const { plushMinkyMap, plushMinkyNormalMap, plushMinkyRoughnessMap } = buildPlushMinkyFallbackTextures(THREE, maxAniso);
+  const { lootBoxMap, lootBoxNormalMap, lootBoxRoughnessMap } = buildLootBoxTextures(THREE, maxAniso);
   const spoolLabelRed = buildSpoolLabelTexture(THREE, "CRIMSON RED", "#e03a48");
   const spoolLabelGreen = buildSpoolLabelTexture(THREE, "UNDEAD GREEN", "#39e668");
   const shopPlaqueTexture = buildShopPlaqueTexture(THREE, maxAniso);
@@ -1917,6 +2012,7 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
     gt2BeltNormalMap,
     gt2BeltBumpMap,
     esdMatMap,
+    esdMatNormalMap: null,
     esdMatRoughnessMap,
     pcbTexture,
     carbonTexture,
@@ -1936,21 +2032,32 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
     concreteFloorRoughnessMap,
     filamentNormalMap,
     filamentRoughnessMap,
+    plushMinkyMap,
+    plushMinkyNormalMap,
+    plushMinkyRoughnessMap,
+    lootBoxMap,
+    lootBoxNormalMap,
+    lootBoxRoughnessMap,
     spoolLabelRed,
     spoolLabelGreen,
     shopPlaqueTexture,
     garageHdri,
     studioHdri,
+    workshopPano: null,
   };
 
-  // Tracked collections for cutaway toggle, RTX transmission toggle & disposal
+  // Tracked collections for cutaway toggle, RTX transmission toggle, async 2K upgrades & disposal
   const acrylicMeshes = new Set();
   const acrylicMaterials = new Set();
   const transmissiveEntries = new Map();
   const createdMaterials = new Set();
+  const plushMaterials = new Set();
+  const allAllocatedTextures = new Set(Object.values(textures).filter(Boolean));
   let isCutaway = false;
   let rtxMaterialQuality = true;
   let currentPreset = "garage";
+  let isDisposed = false;
+  let workshopPanoTex = null;
 
   function registerTransmissiveMaterial(mat, { rtxTransmission = 0.86, fastOpacity = 0.18 } = {}) {
     if (!mat) return mat;
@@ -2093,6 +2200,51 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
     return isCutaway;
   }
 
+  /**
+   * Creates a soft velvety 2K Nano Banana minky plush fabric MeshPhysicalMaterial
+   * with physical sheen — auto-upgrades in-place as soon as 2K JPEGs finish loading.
+   */
+  function createPlushMaterial(hexColor = 0xff6b9d, opts = {}) {
+    const baseColor = new THREE.Color(hexColor ?? 0xff6b9d);
+    const sheenTint = baseColor.clone().lerp(new THREE.Color(0xffffff), 0.55);
+    const mat = new THREE.MeshPhysicalMaterial({
+      color: baseColor,
+      map: textures.plushMinkyMap,
+      normalMap: textures.plushMinkyNormalMap,
+      normalScale: new THREE.Vector2(opts.normalScale ?? 0.95, opts.normalScale ?? 0.95),
+      roughnessMap: textures.plushMinkyRoughnessMap,
+      roughness: opts.roughness ?? 1.0,
+      metalness: 0.0,
+      sheen: opts.sheen ?? 0.88,
+      sheenRoughness: opts.sheenRoughness ?? 0.62,
+      sheenColor: sheenTint,
+      envMapIntensity: opts.envMapIntensity ?? 0.88,
+    });
+    plushMaterials.add(mat);
+    return trackMat(mat);
+  }
+
+  /**
+   * Creates a realistic kraft cardboard or matte-black TH3D Studio electronics prize
+   * box MeshPhysicalMaterial with corrugated paperboard fiber PBR micro-detail.
+   */
+  function createLootBoxMaterial(hexColor = 0xc69664, opts = {}) {
+    const baseColor = new THREE.Color(hexColor ?? 0xc69664);
+    const mat = new THREE.MeshPhysicalMaterial({
+      color: baseColor,
+      map: textures.lootBoxMap,
+      normalMap: textures.lootBoxNormalMap,
+      normalScale: new THREE.Vector2(opts.normalScale ?? 0.42, opts.normalScale ?? 0.42),
+      roughnessMap: textures.lootBoxRoughnessMap,
+      roughness: opts.roughness ?? 0.96,
+      metalness: opts.metalness ?? 0.02,
+      clearcoat: opts.clearcoat ?? 0.08,
+      clearcoatRoughness: opts.clearcoatRoughness ?? 0.62,
+      envMapIntensity: opts.envMapIntensity ?? 0.92,
+    });
+    return trackMat(mat);
+  }
+
   // Shared core PBR materials dictionary
   const materials = {
     petgDark: createPrintedMaterial(0x23282f, { clearcoat: 0.14, clearcoatRoughness: 0.44 }),
@@ -2151,11 +2303,16 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
     })),
     esdMat: trackMat(new THREE.MeshStandardMaterial({
       map: esdMatMap,
+      normalMap: null,
+      normalScale: new THREE.Vector2(0.32, 0.32),
       roughnessMap: esdMatRoughnessMap,
       roughness: 1.0,
       metalness: 0.04,
-      envMapIntensity: 0.88,
+      envMapIntensity: 0.92,
     })),
+    plushMinky: createPlushMaterial(0xf4f4f6),
+    lootBoxKraft: createLootBoxMaterial(0xc89966),
+    lootBoxBlack: createLootBoxMaterial(0x232730, { clearcoat: 0.14, clearcoatRoughness: 0.48 }),
     filamentRedSpool: trackMat(new THREE.MeshPhysicalMaterial({
       color: 0xcc2e3a,
       metalness: 0.04,
@@ -2247,7 +2404,35 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
     scene.add(envGroup);
   }
 
-  // Dual environment switcher
+  // Dual environment switcher (bright 4800K DSLR workshop vs dark carbon studio)
+  function applyEnvironmentLighting(p) {
+    if (!scene) return;
+    if (p === "studio") {
+      scene.environment = studioHdri;
+      if ("environmentIntensity" in scene) {
+        scene.environmentIntensity = 1.15;
+      }
+      scene.background = new THREE.Color(0x090b0f);
+      if ("backgroundBlurriness" in scene) scene.backgroundBlurriness = 0.0;
+      if ("backgroundIntensity" in scene) scene.backgroundIntensity = 1.0;
+      scene.fog = null;
+    } else {
+      // Bright, realistic 4800K DSLR-lit Maker Workshop — zero dark void fog!
+      scene.environment = workshopPanoTex || garageHdri;
+      if ("environmentIntensity" in scene) {
+        scene.environmentIntensity = workshopPanoTex ? 1.25 : 1.18;
+      }
+      scene.background = workshopPanoTex || new THREE.Color(0xcbd2da);
+      if ("backgroundBlurriness" in scene) {
+        scene.backgroundBlurriness = workshopPanoTex ? 0.06 : 0.0;
+      }
+      if ("backgroundIntensity" in scene) {
+        scene.backgroundIntensity = workshopPanoTex ? 0.78 : 1.0;
+      }
+      scene.fog = null;
+    }
+  }
+
   function setEnvironmentPreset(preset = "garage") {
     const p = preset === "studio" ? "studio" : "garage";
     currentPreset = p;
@@ -2255,19 +2440,7 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
     garage.group.visible = p === "garage";
     studio.group.visible = p === "studio";
 
-    if (scene) {
-      scene.environment = p === "studio" ? studioHdri : garageHdri;
-      if ("environmentIntensity" in scene) {
-        scene.environmentIntensity = p === "studio" ? 1.15 : 1.05;
-      }
-      if (p === "studio") {
-        scene.background = new THREE.Color(0x090b0f);
-        scene.fog = null;
-      } else {
-        scene.background = new THREE.Color(0x070a0d);
-        scene.fog = new THREE.FogExp2(0x070a0d, 0.015);
-      }
-    }
+    applyEnvironmentLighting(p);
 
     return p;
   }
@@ -2279,9 +2452,144 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
   // Activate default "garage" immediately
   setEnvironmentPreset("garage");
 
+  // --- Async 2K Nano Banana PBR JPEG + 4K Workshop Panorama Loader (graceful fallback) ---
+  const TEX_BASE = "/web3d/textures/";
+  const texLoader = typeof THREE.TextureLoader === "function" ? new THREE.TextureLoader() : null;
+
+  function load2kTexture(filename, { isColor = false, repeat = null, isEquirect = false } = {}, onLoad) {
+    if (!texLoader) return;
+    texLoader.load(
+      `${TEX_BASE}${filename}`,
+      (tex) => {
+        if (isDisposed) {
+          tex.dispose();
+          return;
+        }
+        tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+        tex.anisotropy = maxAniso;
+        tex.generateMipmaps = true;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        if (isEquirect) {
+          tex.mapping = THREE.EquirectangularReflectionMapping;
+          tex.wrapS = THREE.RepeatWrapping;
+          tex.wrapT = THREE.ClampToEdgeWrapping;
+        } else {
+          tex.wrapS = THREE.RepeatWrapping;
+          tex.wrapT = THREE.RepeatWrapping;
+          if (repeat) tex.repeat.set(repeat[0], repeat[1]);
+        }
+        tex.needsUpdate = true;
+        allAllocatedTextures.add(tex);
+        if (typeof onLoad === "function") onLoad(tex);
+      },
+      undefined,
+      () => {
+        // Silent graceful fallback to procedural texture if file is unavailable
+      },
+    );
+  }
+
+  function load2kPbrSet(prefix, repeat, targetMat, texKeys, normalScaleVec = null) {
+    load2kTexture(`${prefix}_albedo.jpg`, { isColor: true, repeat }, (t) => {
+      textures[texKeys.map] = t;
+      if (targetMat) {
+        targetMat.map = t;
+        targetMat.needsUpdate = true;
+      }
+    });
+    load2kTexture(`${prefix}_normal.jpg`, { isColor: false, repeat }, (t) => {
+      textures[texKeys.normal] = t;
+      if (targetMat) {
+        targetMat.normalMap = t;
+        if (normalScaleVec) targetMat.normalScale.set(normalScaleVec[0], normalScaleVec[1]);
+        targetMat.needsUpdate = true;
+      }
+    });
+    load2kTexture(`${prefix}_roughness.jpg`, { isColor: false, repeat }, (t) => {
+      textures[texKeys.rough] = t;
+      if (targetMat) {
+        targetMat.roughnessMap = t;
+        targetMat.roughness = 1.0;
+        targetMat.needsUpdate = true;
+      }
+    });
+  }
+
+  // Kick off async 2K PBR upgrades in parallel (zero render blocking!)
+  load2kPbrSet(
+    "butcher_block_maple",
+    [1.4, 1.0],
+    materials.butcherBlock,
+    { map: "butcherBlockMap", normal: "butcherBlockNormalMap", rough: "butcherBlockRoughnessMap" },
+    [0.52, 0.52],
+  );
+  load2kPbrSet(
+    "esd_mat_green",
+    [1.0, 1.0],
+    materials.esdMat,
+    { map: "esdMatMap", normal: "esdMatNormalMap", rough: "esdMatRoughnessMap" },
+    [0.30, 0.30],
+  );
+  load2kPbrSet(
+    "cmu_cinderblock_wall",
+    [3.5, 2.2],
+    materials.shopWall,
+    { map: "shopWallMap", normal: "shopWallNormalMap", rough: "shopWallRoughnessMap" },
+    [0.78, 0.78],
+  );
+  load2kPbrSet(
+    "pegboard_brown",
+    [4.5, 2.2],
+    materials.pegboard,
+    { map: "pegboardMap", normal: "pegboardNormalMap", rough: "pegboardRoughnessMap" },
+    [0.92, 0.92],
+  );
+  load2kPbrSet(
+    "epoxy_concrete_floor",
+    [7.0, 7.0],
+    materials.garageFloor,
+    { map: "concreteFloorMap", normal: "concreteFloorNormalMap", rough: "concreteFloorRoughnessMap" },
+    [0.45, 0.45],
+  );
+
+  // 2K Nano Banana Plush Minky Fabric -> upgrades shared plushMinky + all createPlushMaterial() toys!
+  const plushRepeat = [2.2, 2.2];
+  load2kTexture("plush_minky_fabric_albedo.jpg", { isColor: true, repeat: plushRepeat }, (t) => {
+    textures.plushMinkyMap = t;
+    for (const m of plushMaterials) {
+      m.map = t;
+      m.needsUpdate = true;
+    }
+  });
+  load2kTexture("plush_minky_fabric_normal.jpg", { isColor: false, repeat: plushRepeat }, (t) => {
+    textures.plushMinkyNormalMap = t;
+    for (const m of plushMaterials) {
+      m.normalMap = t;
+      m.needsUpdate = true;
+    }
+  });
+  load2kTexture("plush_minky_fabric_roughness.jpg", { isColor: false, repeat: plushRepeat }, (t) => {
+    textures.plushMinkyRoughnessMap = t;
+    for (const m of plushMaterials) {
+      m.roughnessMap = t;
+      m.needsUpdate = true;
+    }
+  });
+
+  // 4096x2048 Bright 4800K DSLR Maker Workshop Equirectangular Panorama
+  load2kTexture("maker_workshop_pano.jpg", { isColor: true, isEquirect: true }, (t) => {
+    workshopPanoTex = t;
+    textures.workshopPano = t;
+    if (currentPreset === "garage") {
+      applyEnvironmentLighting("garage");
+    }
+  });
+
   const envMeshes = [...garage.ssrMeshes, ...studio.ssrMeshes];
 
   function dispose() {
+    isDisposed = true;
     envGroup.traverse((obj) => {
       if (obj.geometry && typeof obj.geometry.dispose === "function") {
         obj.geometry.dispose();
@@ -2300,17 +2608,20 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
       m.dispose();
     }
     createdMaterials.clear();
+    plushMaterials.clear();
     acrylicMeshes.clear();
     acrylicMaterials.clear();
     transmissiveEntries.clear();
-    for (const tex of Object.values(textures)) {
+    for (const tex of allAllocatedTextures) {
       if (tex && typeof tex.dispose === "function") tex.dispose();
     }
+    allAllocatedTextures.clear();
   }
 
   return {
     textures,
     materials,
+    plushMinky: materials.plushMinky,
     envGroup,
     envMeshes,
     garageMeshes: garage.ssrMeshes,
@@ -2318,6 +2629,8 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
     createPrintedMaterial,
     createAluMaterial,
     createAcrylicMaterial,
+    createPlushMaterial,
+    createLootBoxMaterial,
     registerAcrylicMesh,
     registerTransmissiveMaterial,
     setRtxMaterialQuality,

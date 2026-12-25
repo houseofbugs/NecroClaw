@@ -34,8 +34,8 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 const AUTO_PT_IDLE_MS = 1800;
 const MOTION_SETTLE_MS = 220;
 const BVH_REBUILD_MIN_INTERVAL_MS = 250; // ~4 Hz throttle
-const MAX_PT_SAMPLES = 128; // Hard convergence cap -> 0% GPU idle once reached
-const MAX_PIXEL_RATIO = 1.25;
+const MAX_PT_SAMPLES = 256; // Native desktop convergence cap -> 0% GPU idle once reached
+const MAX_PIXEL_RATIO = 2.0; // Native 100% 4K / HiDPI rendering
 const MATRIX_EPSILON = 1e-5;
 
 function detectGpuInfo(renderer) {
@@ -157,6 +157,7 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
           activeMode: effectivePathTracing ? "pathtrace" : "realtime",
           autoPt,
           samples: currentSamples,
+          maxSamples: MAX_PT_SAMPLES,
           isCompiling: Boolean(pathTracer?.isCompiling),
           gpuName: gpuInfo.gpuName,
           isSoftwareGl: gpuInfo.isSoftwareGl,
@@ -341,9 +342,9 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
     try {
       bloomPass = new UnrealBloomPass(
         new THREE.Vector2(effW, effH),
-        0.34, // strength
-        0.55, // radius
-        1.08  // threshold
+        0.24, // subtle refined bloom — crisp EZNeo glow without blowing out silver LCD bezel
+        0.46, // radius
+        1.18  // threshold
       );
       composer.addPass(bloomPass);
       hasBloom = true;
@@ -470,13 +471,13 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
         if (disposed) return false;
 
         const pt = new WebGLPathTracer(renderer);
-        pt.bounces = 4;
-        pt.transmissiveBounces = 4;
+        pt.bounces = 5;
+        pt.transmissiveBounces = 5;
         pt.filterGlossyFactor = 0.35;
         pt.multipleImportanceSampling = true;
         pt.renderToCanvas = true;
         pt.synchronizeRenderSize = true;
-        pt.renderScale = 0.85;
+        pt.renderScale = 1.0;
         pt.dynamicLowRes = false;
         pt.minSamples = 1;
         pt.renderDelay = 0;
@@ -1031,6 +1032,7 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
     isAutoPt: () => autoPt,
     isPathTracing: () => effectivePathTracing,
     getSamples: () => currentSamples,
+    getMaxSamples: () => MAX_PT_SAMPLES,
     getGpuName: () => gpuInfo.gpuName,
     getGpuInfo: () => ({
       ...gpuInfo,

@@ -16,7 +16,7 @@ enum class DropPhase : uint8_t {
 };
 
 struct MachineConfig {
-  float drop_depth_mm = 180.0f;
+  float drop_depth_mm = 216.0f;
   float step_mm = 20.0f;
   uint16_t grip_ma = 450;
   uint16_t claw_sgthrs = 75;
@@ -29,6 +29,7 @@ struct MachineConfig {
   float e_steps_per_mm = 400.0f;
   bool buzzer_muted = false;
   bool rgb_enabled = true;
+  bool arcade_hold = false;
 };
 
 using PhaseCallback = void (*)(DropPhase phase);
@@ -54,6 +55,8 @@ class MotionEngine {
   bool startHomeAll();
   bool moveTo(float x_mm, float d_mm, bool bypass_safety = false);
   bool stepXY(float dx_mm, float dd_mm);
+  bool setVelocity(float vx_mm_s, float vd_mm_s);
+  void stopVelocity(bool immediate = false);
   bool moveHoist(float y_mm);
   bool moveClaw(float e_mm, bool stall_stop = false);
   bool canDrop() const;
@@ -115,4 +118,13 @@ class MotionEngine {
   volatile bool moving_[4] = {false, false, false, false};
   volatile bool invert_dir_[4] = {false, false, false, false};
   volatile bool claw_stalled_ = false;
+
+  // Real-time joystick velocity mode (X & Z/D axes, 350 ms deadman watchdog)
+  volatile bool vel_mode_ = false;
+  volatile int32_t vel_target_sps_[4] = {0, 0, 0, 0};
+  volatile int32_t vel_cur_sps_[4] = {0, 0, 0, 0};
+  volatile uint32_t vel_ramp_div_ = 0;
+  volatile int32_t vel_max_steps_x_ = 19680;
+  volatile int32_t vel_max_steps_z_ = 20400;
+  uint32_t vel_watchdog_ms_ = 0;
 };

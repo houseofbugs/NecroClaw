@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import collections
 import csv
+import ctypes
 import datetime
 import hmac
 import io
@@ -70,6 +71,17 @@ CHUTE_RAMP_D_MAX = 125.0
 CHUTE_RAMP_Z_MIN = 24.0
 CHUTE_RAMP_Z_MAX = 96.0
 CHUTE_PADDLE_TRIGGER_D = 28.0
+# Real acrylic enclosure inner walls (mm, CAD world Z-up)
+PLAYFIELD_X_MIN_WORLD = 10.5
+PLAYFIELD_X_MAX_WORLD = 419.5
+PLAYFIELD_D_MIN_WORLD = 5.5
+PLAYFIELD_D_MAX_WORLD = 421.5
+_UPRIGHTS_XY_WORLD = (
+    (10.0, 30.0, 5.0, 45.0),
+    (10.0, 30.0, 385.0, 425.0),
+    (400.0, 420.0, 5.0, 45.0),
+    (400.0, 420.0, 385.0, 425.0),
+)
 HERO_PRIZE_KINDS = (
     "gachapon",
     "chrome_skull",
@@ -77,6 +89,8 @@ HERO_PRIZE_KINDS = (
     "zombie_duck",
     "mystery_cube",
     "trophy",
+    "plush_octopus",
+    "maker_loot_box",
 )
 
 # Exact 4-bar claw linkage & 5 slender STL-accurate finger capsules (from cad/claw-machine.step & claw-finger.stl)
@@ -103,8 +117,10 @@ CLAW_FINGER_SEGMENTS = (
     ((0.0, 25.4, -67.0), (0.0, 21.2, -76.2), 2.6),
 )
 PRIZE_MU_BY_KIND = {
+    "plush_octopus": 0.84,
     "zombie_duck": 0.80,
     "mystery_cube": 0.76,
+    "maker_loot_box": 0.75,
     "silk_spool": 0.74,
     "trophy": 0.65,
     "gachapon": 0.62,
@@ -184,11 +200,40 @@ PRIZE_SHAPES_BY_KIND: dict[str, dict] = {
             (0.0, 0.0, 0.36, 0.64),
         ),
     },
+    "plush_octopus": {
+        "mass": 0.86,
+        "mu": 0.84,
+        "spheres": (
+            (0.0, 0.0, 0.20, 0.78),
+            (0.54, 0.0, -0.44, 0.42),
+            (0.27, 0.47, -0.44, 0.42),
+            (-0.27, 0.47, -0.44, 0.42),
+            (-0.54, 0.0, -0.44, 0.42),
+            (-0.27, -0.47, -0.44, 0.42),
+            (0.27, -0.47, -0.44, 0.42),
+        ),
+    },
+    "maker_loot_box": {
+        "mass": 1.14,
+        "mu": 0.75,
+        "spheres": (
+            (0.0, 0.0, 0.0, 0.72),
+            (0.42, 0.32, 0.32, 0.40),
+            (0.42, 0.32, -0.32, 0.40),
+            (0.42, -0.32, 0.32, 0.40),
+            (0.42, -0.32, -0.32, 0.40),
+            (-0.42, 0.32, 0.32, 0.40),
+            (-0.42, 0.32, -0.32, 0.40),
+            (-0.42, -0.32, 0.32, 0.40),
+            (-0.42, -0.32, -0.32, 0.40),
+        ),
+    },
 }
 PRIZE_BOUND_FRAC_BY_KIND: dict[str, float] = {
     k: max(math.sqrt(lx * lx + ly * ly + lz * lz) + rf for lx, ly, lz, rf in spec["spheres"])
     for k, spec in PRIZE_SHAPES_BY_KIND.items()
 }
+_PRIZE_KIND_TO_IDX: dict[str, int] = {k: i for i, k in enumerate(HERO_PRIZE_KINDS)}
 
 
 def _euler_xyz_matrix(rx: float, ry: float, rz: float) -> tuple[float, float, float, float, float, float, float, float, float]:
@@ -306,26 +351,206 @@ _WEB3D_MIME = {
     ".html": "text/html; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
 }
+_TEXTURE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 _STL_NAME_RE = re.compile(r"^[a-z0-9_-]+\.stl$")
 
-# --- VKB Flight Stick (HOSAS / HOTAS) Constants ---
+
+# --- Compiled Zero-Dependency Rust 240 Hz Physics DLL Bridge (auto-fallback to Python) ---
+_NATIVE_MAX_SPHERES = 12
+_NATIVE_MAX_CAPS = 15
+_GRIP_STAGE_TO_ID = {"IDLE": 0, "PEAK": 1, "HOLD": 2, "OPEN": 3}
+
+
+class _CShapeSpec(ctypes.Structure):
+    _fields_ = [
+        ("mass", ctypes.c_double),
+        ("mu", ctypes.c_double),
+        ("bound_frac", ctypes.c_double),
+        ("n_spheres", ctypes.c_uint32),
+        ("_pad", ctypes.c_uint32),
+        ("spheres", (ctypes.c_double * 4) * _NATIVE_MAX_SPHERES),
+    ]
+
+
+class _CPrizeState(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_double),
+        ("d", ctypes.c_double),
+        ("z", ctypes.c_double),
+        ("vx", ctypes.c_double),
+        ("vd", ctypes.c_double),
+        ("vz", ctypes.c_double),
+        ("rx", ctypes.c_double),
+        ("ry", ctypes.c_double),
+        ("rz", ctypes.c_double),
+        ("wrx", ctypes.c_double),
+        ("wry", ctypes.c_double),
+        ("wrz", ctypes.c_double),
+        ("radius", ctypes.c_double),
+        ("finger_last_t", ctypes.c_double * 3),
+        ("peak_r_off", ctypes.c_double),
+        ("first_touch_off", ctypes.c_double),
+        ("shape_idx", ctypes.c_uint32),
+        ("peak_fingers", ctypes.c_uint32),
+        ("held", ctypes.c_uint8),
+        ("won", ctypes.c_uint8),
+        ("falling", ctypes.c_uint8),
+        ("_pad", ctypes.c_uint8),
+    ]
+
+
+class _CClawSubstepInput(ctypes.Structure):
+    _fields_ = [
+        ("ox", ctypes.c_double),
+        ("od", ctypes.c_double),
+        ("oz", ctypes.c_double),
+        ("claw_vx", ctypes.c_double),
+        ("claw_vd", ctypes.c_double),
+        ("claw_vy", ctypes.c_double),
+        ("claw_ve", ctypes.c_double),
+        ("swing_x", ctypes.c_double),
+        ("swing_d", ctypes.c_double),
+        ("swing_vx", ctypes.c_double),
+        ("swing_vd", ctypes.c_double),
+        ("hub_w", ctypes.c_double * 3),
+        ("caps_a", (ctypes.c_double * 3) * _NATIVE_MAX_CAPS),
+        ("caps_b", (ctypes.c_double * 3) * _NATIVE_MAX_CAPS),
+        ("caps_r", ctypes.c_double * _NATIVE_MAX_CAPS),
+        ("caps_fi", ctypes.c_uint32 * _NATIVE_MAX_CAPS),
+        ("n_caps", ctypes.c_uint32),
+        ("interact_claw", ctypes.c_uint32),
+        ("grip_stage", ctypes.c_uint32),
+        ("drop_phase_hold_ok", ctypes.c_uint32),
+        ("arcade_hold_drop", ctypes.c_uint32),
+        ("settle_mode", ctypes.c_uint32),
+        ("grip_ma", ctypes.c_double),
+        ("e_pos", ctypes.c_double),
+        ("sim_time", ctypes.c_double),
+        ("sub_dt", ctypes.c_double),
+        ("filt_pinch_in", ctypes.c_double),
+        ("paddle_vel_in", ctypes.c_double),
+        ("paddle_target_until_in", ctypes.c_double),
+        ("n_substeps", ctypes.c_uint32),
+        ("_pad", ctypes.c_uint32),
+    ]
+
+
+class _CSubstepOutput(ctypes.Structure):
+    _fields_ = [
+        ("upward_claw_force", ctypes.c_double),
+        ("max_pinch_force", ctypes.c_double),
+        ("hold_backdrive_rate", ctypes.c_double),
+        ("claw_tau_x", ctypes.c_double),
+        ("claw_tau_y", ctypes.c_double),
+        ("filt_pinch_out", ctypes.c_double),
+        ("paddle_vel_out", ctypes.c_double),
+        ("paddle_target_until_out", ctypes.c_double),
+        ("paddle_struck", ctypes.c_uint32),
+        ("grip_stalled", ctypes.c_uint32),
+    ]
+
+
+def _build_native_shapes_array():
+    arr = (_CShapeSpec * len(HERO_PRIZE_KINDS))()
+    for idx, kind in enumerate(HERO_PRIZE_KINDS):
+        spec = PRIZE_SHAPES_BY_KIND[kind]
+        c_spec = arr[idx]
+        c_spec.mass = float(spec["mass"])
+        c_spec.mu = float(spec["mu"])
+        c_spec.bound_frac = float(PRIZE_BOUND_FRAC_BY_KIND[kind])
+        spheres = spec["spheres"]
+        c_spec.n_spheres = min(len(spheres), _NATIVE_MAX_SPHERES)
+        for si, (lx, ly, lz, rf) in enumerate(spheres[:_NATIVE_MAX_SPHERES]):
+            c_spec.spheres[si][0] = lx
+            c_spec.spheres[si][1] = ly
+            c_spec.spheres[si][2] = lz
+            c_spec.spheres[si][3] = rf
+    return arr
+
+
+_NATIVE_SHAPES_ARR = _build_native_shapes_array()
+_NATIVE_N_SHAPES = len(HERO_PRIZE_KINDS)
+
+
+def _load_native_physics_dll():
+    repo_root = _SOFTWARE_DIR.parent
+    if sys.platform == "win32":
+        lib_names = ("necroclaw_physics.dll",)
+    elif sys.platform == "darwin":
+        lib_names = ("libnecroclaw_physics.dylib",)
+    else:
+        lib_names = ("libnecroclaw_physics.so",)
+    candidates = [
+        repo_root / "native_physics" / "target" / "release" / name
+        for name in lib_names
+    ]
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            lib = ctypes.CDLL(str(path))
+            lib.necroclaw_physics_version.argtypes = []
+            lib.necroclaw_physics_version.restype = ctypes.c_uint32
+            if int(lib.necroclaw_physics_version()) != 1:
+                continue
+            lib.step_pile_and_claw.argtypes = [
+                ctypes.POINTER(_CPrizeState),
+                ctypes.c_uint32,
+                ctypes.POINTER(_CShapeSpec),
+                ctypes.c_uint32,
+                ctypes.POINTER(_CClawSubstepInput),
+                ctypes.POINTER(_CSubstepOutput),
+            ]
+            lib.step_pile_and_claw.restype = ctypes.c_int32
+            lib.relax_pile_overlaps.argtypes = [
+                ctypes.POINTER(_CPrizeState),
+                ctypes.c_uint32,
+                ctypes.POINTER(_CShapeSpec),
+                ctypes.c_uint32,
+                ctypes.c_uint32,
+            ]
+            lib.relax_pile_overlaps.restype = ctypes.c_int32
+            return lib, str(path)
+        except Exception:
+            continue
+    return None, None
+
+
+_NATIVE_PHYSICS_LIB, NATIVE_PHYSICS_PATH = _load_native_physics_dll()
+NATIVE_PHYSICS_LOADED = _NATIVE_PHYSICS_LIB is not None
+
+# --- Multi-Vendor Flight Stick (VKB + Thrustmaster T.16000M FCS) Constants ---
 VKB_VENDOR_ID = 0x231D
+THRUSTMASTER_VENDOR_ID = 0x044F
+IGNORED_STICK_VENDOR_IDS = frozenset({0xBEEF})  # 3Dconnexion KMJ virtual device
+SUPPORTED_STICK_VENDOR_IDS = frozenset({VKB_VENDOR_ID, THRUSTMASTER_VENDOR_ID})
 VKB_PID_NAMES = {
     0x0200: "VKB EVO R",
     0x0201: "VKB EVO L",
 }
+THRUSTMASTER_PID_NAMES = {
+    0xB10A: "T.16000M FCS",
+}
 VKB_DEADZONE = 0.06
 VKB_EXPO = 1.25
+THROTTLE_SPEED_MIN_PCT = 40
+THROTTLE_SPEED_MAX_PCT = 100
+SNIPER_SPEED_SCALE = 0.50
 MAX_ANALOG_SPEED_MM_S = 180.0
 JOG_CONT_SPEED_MM_S = 170.0
 
 
 class VkbWinmmPoller:
-    """Zero-dependency Windows winmm poller for VKB flight sticks (VID 0x231D).
+    """Zero-dependency Windows winmm poller for VKB (VID 0x231D) & Thrustmaster (VID 0x044F) sticks.
 
-    Explicitly filters to `wMid == 0x231D` so virtual devices like 3Dconnexion KMJ
-    (`VID 0xBEEF`) never interfere. Falls back to a safe no-op off Windows.
+    Supports Thrustmaster T.16000M FCS (0x044F:0xB10A) + VKB Gladiator EVO (0x231D),
+    safe throttle slider speed trim (40%..100%), and Button 2 (50% sniper precision mode),
+    while strictly ignoring 3Dconnexion virtual devices (VID 0xBEEF). Falls back to no-op off Windows.
     """
 
     def __init__(self) -> None:
@@ -333,13 +558,13 @@ class VkbWinmmPoller:
         self._winmm = None
         self._joy_caps_cls = None
         self._joy_info_cls = None
-        self._slots: list[tuple[int, str, float, float, float, float]] = []
+        # (slot, vid, label, xmin, xmax, ymin, ymax, slider_axis, smin, smax)
+        self._slots: list[tuple[int, int, str, float, float, float, float, str, float, float]] = []
         self._last_scan = -10.0
 
         if not self._available:
             return
         try:
-            import ctypes
             from ctypes import wintypes
 
             class JOYCAPSW(ctypes.Structure):
@@ -387,6 +612,17 @@ class VkbWinmmPoller:
             self._available = False
 
     @staticmethod
+    def _classify_device(vid: int, pid: int) -> Optional[str]:
+        """Return display label for supported VKB / Thrustmaster sticks; None for ignored/unknown."""
+        if vid in IGNORED_STICK_VENDOR_IDS or vid not in SUPPORTED_STICK_VENDOR_IDS:
+            return None
+        if vid == VKB_VENDOR_ID:
+            return VKB_PID_NAMES.get(pid, f"VKB 0x{pid:04X}")
+        if vid == THRUSTMASTER_VENDOR_ID:
+            return THRUSTMASTER_PID_NAMES.get(pid, f"Thrustmaster 0x{pid:04X}")
+        return None
+
+    @staticmethod
     def _shape_axis(raw: float, mn: float, mx: float) -> float:
         span = mx - mn
         if span <= 1.0:
@@ -400,51 +636,77 @@ class VkbWinmmPoller:
         mag = ((av - VKB_DEADZONE) / (1.0 - VKB_DEADZONE)) ** VKB_EXPO
         return mag if v > 0.0 else -mag
 
+    @staticmethod
+    def _shape_throttle_pct(raw: float, mn: float, mx: float) -> int:
+        """Map throttle slider (`mn` forward = 100%, `mx` back = 40%) safely into 40..100%."""
+        span = mx - mn
+        if span <= 1.0:
+            return THROTTLE_SPEED_MAX_PCT
+        frac = max(0.0, min(1.0, (mx - raw) / span))
+        pct = THROTTLE_SPEED_MIN_PCT + frac * (THROTTLE_SPEED_MAX_PCT - THROTTLE_SPEED_MIN_PCT)
+        return int(round(max(THROTTLE_SPEED_MIN_PCT, min(THROTTLE_SPEED_MAX_PCT, pct))))
+
     def _scan_devices(self, now: float) -> None:
         self._last_scan = now
         if not self._available or self._winmm is None:
             return
-        ctypes = self._ctypes
-        found: list[tuple[int, str, float, float, float, float]] = []
+        found: list[tuple[int, int, str, float, float, float, float, str, float, float]] = []
         try:
             num_devs = int(self._winmm.joyGetNumDevs())
             for slot in range(num_devs):
                 caps = self._joy_caps_cls()
                 if self._winmm.joyGetDevCapsW(slot, ctypes.byref(caps), ctypes.sizeof(caps)) != 0:
                     continue
-                if int(caps.wMid) != VKB_VENDOR_ID:
-                    continue
+                vid = int(caps.wMid)
                 pid = int(caps.wPid)
-                label = VKB_PID_NAMES.get(pid, f"VKB 0x{pid:04X}")
+                label = self._classify_device(vid, pid)
+                if label is None:
+                    continue
+                w_caps = int(caps.wCaps)
+                slider_axis = ""
+                smin = 0.0
+                smax = 0.0
+                # JOYCAPS_HASZ = 0x01 (T.16000M slider & VKB mini-throttle), JOYCAPS_HASU = 0x08
+                if (w_caps & 0x01) and int(caps.wZmax) > int(caps.wZmin):
+                    slider_axis = "z"
+                    smin, smax = float(caps.wZmin), float(caps.wZmax)
+                elif (w_caps & 0x08) and int(caps.wUmax) > int(caps.wUmin):
+                    slider_axis = "u"
+                    smin, smax = float(caps.wUmin), float(caps.wUmax)
                 found.append((
                     slot,
+                    vid,
                     label,
                     float(caps.wXmin),
                     float(caps.wXmax),
                     float(caps.wYmin),
                     float(caps.wYmax),
+                    slider_axis,
+                    smin,
+                    smax,
                 ))
         except Exception:
             found = []
         self._slots = found
 
-    def poll(self) -> tuple[bool, list[str], float, float, bool]:
-        """Return `(native_ok, devices, ax, ay, trigger_stage1)`."""
+    def poll(self) -> tuple[bool, list[str], float, float, bool, int, bool]:
+        """Return `(native_ok, devices, ax, ay, trigger_stage1, speed_pct, sniper)`."""
         if not self._available or self._winmm is None:
-            return False, [], 0.0, 0.0, False
+            return False, [], 0.0, 0.0, False, THROTTLE_SPEED_MAX_PCT, False
         now = time.monotonic()
         if (now - self._last_scan) >= 2.0:
             self._scan_devices(now)
         if not self._slots:
-            return False, [], 0.0, 0.0, False
+            return False, [], 0.0, 0.0, False, THROTTLE_SPEED_MAX_PCT, False
 
-        ctypes = self._ctypes
         sum_x = 0.0
         sum_y = 0.0
         trig = False
+        sniper = False
+        speed_pcts: list[int] = []
         names: list[str] = []
         dead_slot = False
-        for slot, label, xmin, xmax, ymin, ymax in self._slots:
+        for slot, _vid, label, xmin, xmax, ymin, ymax, slider_axis, smin, smax in self._slots:
             info = self._joy_info_cls()
             info.dwSize = ctypes.sizeof(info)
             info.dwFlags = 0xFF
@@ -454,15 +716,24 @@ class VkbWinmmPoller:
             names.append(label)
             sum_x += self._shape_axis(float(info.dwXpos), xmin, xmax)
             sum_y += self._shape_axis(float(info.dwYpos), ymin, ymax)
-            # Main Trigger Stage 1 (HID Button 1, bit 0) only so dual-stage pulls never double-fire
-            if (int(info.dwButtons) & 0x1) != 0:
+            btns = int(info.dwButtons)
+            # Button 1 (bit 0): Main Trigger Stage 1
+            if (btns & 0x1) != 0:
                 trig = True
+            # Button 2 (bit 1): Precision sniper mode (50% speed while held)
+            if (btns & 0x2) != 0:
+                sniper = True
+            if slider_axis == "z":
+                speed_pcts.append(self._shape_throttle_pct(float(info.dwZpos), smin, smax))
+            elif slider_axis == "u":
+                speed_pcts.append(self._shape_throttle_pct(float(info.dwUpos), smin, smax))
 
         if dead_slot:
             self._last_scan = -10.0
         ax = max(-1.0, min(1.0, sum_x))
         ay = max(-1.0, min(1.0, sum_y))
-        return bool(names), names, ax, ay, trig
+        speed_pct = min(speed_pcts) if speed_pcts else THROTTLE_SPEED_MAX_PCT
+        return bool(names), names, ax, ay, trig, speed_pct, sniper
 
 LCD_W = 128
 LCD_H = 64
@@ -762,7 +1033,7 @@ class NecroClawMachine:
     lock: threading.RLock = field(default_factory=threading.RLock)
     rng: random.Random = field(init=False)
 
-    # VKB flight stick (HOSAS/HOTAS) state
+    # Multi-vendor flight stick (VKB + Thrustmaster T.16000M FCS) state
     vkb_enabled: bool = True
     _client_visible_until: float = 0.0
     _trigger_prev: bool = False
@@ -771,9 +1042,17 @@ class NecroClawMachine:
     vkb_x: float = 0.0
     vkb_y: float = 0.0
     vkb_trigger: bool = False
+    vkb_speed_pct: int = THROTTLE_SPEED_MAX_PCT
+    vkb_sniper: bool = False
     vkb_active_until: float = 0.0
     vkb_native: bool = False
     _vkb_poller: VkbWinmmPoller = field(default_factory=VkbWinmmPoller, repr=False)
+
+    # Reusable native Rust physics ctypes buffers (zero per-step allocations)
+    _native_buf: object = field(default=None, repr=False)
+    _native_cap: int = field(default=0, repr=False)
+    _native_claw_in: _CClawSubstepInput = field(default_factory=_CClawSubstepInput, repr=False)
+    _native_out: _CSubstepOutput = field(default_factory=_CSubstepOutput, repr=False)
 
     # Low-latency sim/HUD state caching & continuous keyboard/D-pad jog
     boot_id: str = field(default_factory=lambda: f"{time.time_ns():x}")
@@ -833,81 +1112,170 @@ class NecroClawMachine:
         self.render_lcd()
 
     def respawn_prizes(self) -> None:
-        palette = ["#ff5b6e", "#39ff6a", "#5ec2ff", "#ffcf4a", "#c97aff", "#ff8a3d"]
+        palette = [
+            "#ff5b6e", "#39ff6a", "#5ec2ff", "#ffcf4a", "#c97aff",
+            "#ff8a3d", "#ff66c4", "#2ee6c5", "#ffe066", "#7aa2ff",
+        ]
         with self.lock:
             self.prizes = []
             pid = 1
-            # 12 base-layer prizes scattered outside chute keepout
-            for x in (110.0, 155.0, 198.0, 230.0):
-                for d in (60.0, 115.0, 165.0, 215.0):
-                    if x < CHUTE_KEEP_X and d < CHUTE_KEEP_D:
-                        continue
-                    px = min(max(x + self.rng.uniform(-7, 7), 8.0), X_MAX_MM - 8.0)
-                    pd = min(max(d + self.rng.uniform(-7, 7), FRONT_MIN_D + 14.0), D_MAX_MM - 8.0)
-                    radius = 16.0
-                    kind = HERO_PRIZE_KINDS[(pid - 1) % len(HERO_PRIZE_KINDS)]
-                    rz_init = self.rng.uniform(-math.pi, math.pi)
-                    pz = self._surface_z_at(px, pd) - _prize_min_local_z(kind, radius, 0.0, 0.0, rz_init)
-                    self.prizes.append(
-                        Prize(
-                            pid=pid,
-                            x=px,
-                            d=pd,
-                            radius=radius,
-                            color=palette[(pid - 1) % len(palette)],
-                            z=pz,
-                            vz=0.0,
-                            vx=0.0,
-                            vd=0.0,
-                            rx=0.0,
-                            ry=0.0,
-                            rz=rz_init,
-                            falling=False,
-                            kind=kind,
-                        )
-                    )
-                    pid += 1
+            n_kinds = len(HERO_PRIZE_KINDS)
+            # Build a balanced kind order covering all 8 toy kinds evenly across 75 toys
+            kind_bag: list[str] = [HERO_PRIZE_KINDS[i % n_kinds] for i in range(75)]
+            self.rng.shuffle(kind_bag)
 
-            # 4 upper-layer heap prizes dropped gently from Z=118..132 mm to form a real 3D pile
-            heap_spots = (
-                (176.0, 162.0, 122.0),
-                (212.0, 152.0, 128.0),
-                (196.0, 198.0, 120.0),
-                (224.0, 186.0, 132.0),
-            )
-            for hx, hd, hz in heap_spots:
-                px = hx + self.rng.uniform(-5, 5)
-                pd = hd + self.rng.uniform(-5, 5)
-                kind = HERO_PRIZE_KINDS[(pid - 1) % len(HERO_PRIZE_KINDS)]
+            def _add_toy(
+                wx: float,
+                wd: float,
+                wz: Optional[float],
+                jitter_xy: float,
+                falling: bool,
+                tilt: float,
+                r_min: float = 14.0,
+                r_max: float = 20.5,
+            ) -> None:
+                nonlocal pid
+                kind = kind_bag[(pid - 1) % len(kind_bag)]
+                radius = round(self.rng.uniform(r_min, r_max), 1)
+                jwx = wx + self.rng.uniform(-jitter_xy, jitter_xy)
+                jwd = wd + self.rng.uniform(-jitter_xy, jitter_xy)
+                # Keep inside acrylic glass walls & outside chute exterior
+                jwx = min(max(jwx, PLAYFIELD_X_MIN_WORLD + radius + 0.8), PLAYFIELD_X_MAX_WORLD - radius - 0.8)
+                jwd = min(max(jwd, PLAYFIELD_D_MIN_WORLD + radius + 0.8), PLAYFIELD_D_MAX_WORLD - radius - 0.8)
+                if jwx < (CHUTE_WORLD_X[1] + radius + 1.5) and jwd < (CHUTE_WORLD_Y[1] + radius + 1.5):
+                    if (CHUTE_WORLD_X[1] + radius + 1.5) - jwx <= (CHUTE_WORLD_Y[1] + radius + 1.5) - jwd:
+                        jwx = CHUTE_WORLD_X[1] + radius + 1.5
+                    else:
+                        jwd = CHUTE_WORLD_Y[1] + radius + 1.5
+                rx_i = self.rng.uniform(-tilt, tilt)
+                ry_i = self.rng.uniform(-tilt, tilt)
+                rz_i = self.rng.uniform(-math.pi, math.pi)
+                px = jwx - CLAW_OFFSET_X
+                pd = jwd - CLAW_OFFSET_D
+                pz = wz if wz is not None else (
+                    self._surface_z_at_world(jwx, jwd) - _prize_min_local_z(kind, radius, rx_i, ry_i, rz_i)
+                )
                 self.prizes.append(
                     Prize(
                         pid=pid,
                         x=px,
                         d=pd,
-                        radius=16.0,
+                        radius=radius,
                         color=palette[(pid - 1) % len(palette)],
-                        z=hz,
+                        z=pz,
                         vz=0.0,
-                        vx=self.rng.uniform(-8, 8),
-                        vd=self.rng.uniform(-8, 8),
-                        rx=self.rng.uniform(-0.4, 0.4),
-                        ry=self.rng.uniform(-0.4, 0.4),
-                        rz=self.rng.uniform(-math.pi, math.pi),
-                        falling=True,
+                        vx=self.rng.uniform(-3.0, 3.0) if falling else 0.0,
+                        vd=self.rng.uniform(-3.0, 3.0) if falling else 0.0,
+                        rx=rx_i,
+                        ry=ry_i,
+                        rz=rz_i,
+                        falling=falling,
                         kind=kind,
                     )
                 )
                 pid += 1
 
-            # Pre-settle pile for 0.65s of pure rigid-body prize physics
+            # Layer 1a (20 toys): wall-to-wall perimeter ring pressing visibly against all 4 glass walls & chute exterior
+            wall_ring_pts = (
+                # Front glass (D~25) right of chute
+                (172.0, 26.0), (222.0, 25.0), (274.0, 25.0), (326.0, 25.0), (376.0, 26.0),
+                # Right glass (X~398)
+                (398.0, 74.0), (398.0, 134.0), (398.0, 198.0), (398.0, 262.0), (398.0, 326.0),
+                # Rear glass (D~399)
+                (364.0, 398.0), (294.0, 399.0), (224.0, 399.0), (154.0, 399.0), (84.0, 398.0),
+                # Left glass (X~30) behind chute
+                (30.0, 344.0), (30.0, 280.0), (30.0, 216.0), (30.0, 152.0),
+                # Chute right exterior seam (X~168, D~84)
+                (168.0, 84.0),
+            )
+            for wx_p, wd_p in wall_ring_pts:
+                _add_toy(wx_p, wd_p, None, 2.0, False, 0.08, 16.5, 20.5)
+
+            # Layer 1b (25 toys): tight equilateral hex bed (pitch=41.5mm, row_dy=35.9mm) forming tripod pockets
+            p_hex = 41.5
+            dy_hex = p_hex * 0.8660254
+            x0, d0 = 152.0, 154.0
+            for row in range(5):
+                x_off = (0.5 * p_hex) if (row % 2 == 1) else 0.0
+                for col in range(5):
+                    _add_toy(x0 + col * p_hex + x_off, d0 + row * dy_hex, None, 1.2, False, 0.08, 18.2, 20.5)
+
+            # Layer 2 (20 toys): seated in Layer-1 tripod saddles + chute/wall shoulders (Z ~ 108..118 mm)
+            hex_l2: list[tuple[float, float, float]] = []
+            for row in range(4):
+                x_off = (0.5 * p_hex) if (row % 2 == 0) else 0.0
+                for col in range(4):
+                    sx = x0 + col * p_hex + x_off
+                    sd = d0 + (row + 0.52) * dy_hex
+                    hex_l2.append((sx, sd, 114.0))
+            hex_l2.extend([
+                (204.0, 56.0, 110.0), (268.0, 56.0, 110.0),
+                (348.0, 98.0, 110.0), (92.0, 202.0, 110.0),
+            ])
+            for hwx, hwd, hwz in hex_l2:
+                _add_toy(hwx, hwd, hwz, 1.0, True, 0.22, 16.0, 19.5)
+
+            # Layer 3 (10 toys): clean 41.5mm-spaced tripod lattice over Layer 2 (Z ~ 128..146 mm!)
+            hex_l3 = (
+                (x0 + 1.0 * p_hex, d0 + 0.95 * dy_hex, 140.0),
+                (x0 + 2.0 * p_hex, d0 + 0.95 * dy_hex, 140.0),
+                (x0 + 3.0 * p_hex, d0 + 0.95 * dy_hex, 140.0),
+                (x0 + 0.5 * p_hex, d0 + 1.95 * dy_hex, 142.0),
+                (x0 + 1.5 * p_hex, d0 + 1.95 * dy_hex, 144.0),
+                (x0 + 2.5 * p_hex, d0 + 1.95 * dy_hex, 144.0),
+                (x0 + 3.5 * p_hex, d0 + 1.95 * dy_hex, 142.0),
+                (x0 + 1.0 * p_hex, d0 + 2.95 * dy_hex, 140.0),
+                (x0 + 2.0 * p_hex, d0 + 2.95 * dy_hex, 142.0),
+                (x0 + 3.0 * p_hex, d0 + 2.95 * dy_hex, 140.0),
+            )
+            for hwx, hwd, hwz in hex_l3:
+                _add_toy(hwx, hwd, hwz, 0.8, True, 0.28, 14.0, 17.8)
+
+            # Pre-settle 75-toy 3-layer pit cleanly with zero overlaps
             saved_phase = self.drop_phase
             self.drop_phase = "IDLE"
-            settle_dt = 1.0 / 120.0
-            for _ in range(78):
-                self._step_prizes_and_claw_contacts(settle_dt, 0.0, 0.0, 0.0, 0.0, False)
+            if _NATIVE_PHYSICS_LIB is not None:
+                n_pr = self._sync_prizes_to_native()
+                c_in = self._native_claw_in
+                c_in.interact_claw = 0
+                c_in.grip_stage = 0
+                c_in.drop_phase_hold_ok = 0
+                c_in.arcade_hold_drop = 1 if self.arcade_hold_drop else 0
+                c_in.settle_mode = 1
+                c_in.grip_ma = float(self.grip_ma)
+                c_in.e_pos = 0.0
+                c_in.sim_time = float(self.sim_time)
+                c_in.sub_dt = 1.0 / 240.0
+                c_in.filt_pinch_in = 0.0
+                c_in.paddle_vel_in = 0.0
+                c_in.paddle_target_until_in = -1.0
+                c_in.n_substeps = 110
+                _NATIVE_PHYSICS_LIB.step_pile_and_claw(
+                    self._native_buf,
+                    n_pr,
+                    _NATIVE_SHAPES_ARR,
+                    _NATIVE_N_SHAPES,
+                    ctypes.byref(c_in),
+                    ctypes.byref(self._native_out),
+                )
+                _NATIVE_PHYSICS_LIB.relax_pile_overlaps(
+                    self._native_buf,
+                    n_pr,
+                    _NATIVE_SHAPES_ARR,
+                    _NATIVE_N_SHAPES,
+                    48,
+                )
+                self._sync_prizes_from_native(n_pr)
+            else:
+                settle_dt = 1.0 / 120.0
+                for _ in range(90):
+                    self._step_prizes_and_claw_contacts(settle_dt, 0.0, 0.0, 0.0, 0.0, False, settle_mode=True)
+                for _ in range(16):
+                    self._resolve_prize_collisions(0.0, settle_mode=True)
             self.drop_phase = saved_phase
             for pr in self.prizes:
                 pr.held = False
+                pr.won = False
                 pr.falling = False
                 pr.vx = 0.0
                 pr.vd = 0.0
@@ -1178,7 +1546,14 @@ class NecroClawMachine:
                 self._jog_vel_until = 0.0
             return True, "ok"
 
-    def apply_analog_stick(self, ax: float, ay: float, dt: float) -> None:
+    def apply_analog_stick(
+        self,
+        ax: float,
+        ay: float,
+        dt: float,
+        speed_pct: Optional[int] = None,
+        sniper: Optional[bool] = None,
+    ) -> None:
         """Apply proportional 60 Hz analog gantry deflection (-1..+1, USB HID Y inverted)."""
         ax = max(-1.0, min(1.0, float(ax)))
         ay = max(-1.0, min(1.0, float(ay)))
@@ -1186,11 +1561,17 @@ class NecroClawMachine:
         with self.lock:
             self.vkb_x = ax
             self.vkb_y = ay
+            if speed_pct is not None:
+                self.vkb_speed_pct = int(max(THROTTLE_SPEED_MIN_PCT, min(THROTTLE_SPEED_MAX_PCT, int(speed_pct))))
+            if sniper is not None:
+                self.vkb_sniper = bool(sniper)
             if abs(ax) > 0.001 or abs(ay) > 0.001:
                 self.vkb_active_until = self.sim_time + 2.5
                 if self.game_mode == "PLAY" and self.drop_phase == "IDLE" and self.y <= 2.0:
-                    nx = min(max(self.x + ax * MAX_ANALOG_SPEED_MM_S * safe_dt, 0.0), X_MAX_MM)
-                    nd = min(max(self.d + (-ay) * MAX_ANALOG_SPEED_MM_S * safe_dt, 0.0), D_MAX_MM)
+                    speed_mult = (self.vkb_speed_pct / 100.0) * (SNIPER_SPEED_SCALE if self.vkb_sniper else 1.0)
+                    eff_speed = MAX_ANALOG_SPEED_MM_S * speed_mult
+                    nx = min(max(self.x + ax * eff_speed * safe_dt, 0.0), X_MAX_MM)
+                    nd = min(max(self.d + (-ay) * eff_speed * safe_dt, 0.0), D_MAX_MM)
                     self.x = self.tx = nx
                     self.d = self.td = nd
                     self._vx_cmd = 0.0
@@ -1403,6 +1784,266 @@ class NecroClawMachine:
 
         return max_pen, deck_up_force, deck_tau_x, deck_tau_y
 
+    def _sync_prizes_to_native(self) -> int:
+        prizes = self.prizes
+        n = len(prizes)
+        if n > self._native_cap:
+            cap = max(n, 96)
+            self._native_buf = (_CPrizeState * cap)()
+            self._native_cap = cap
+        buf = self._native_buf
+        kind_map = _PRIZE_KIND_TO_IDX
+        for i, pr in enumerate(prizes):
+            c = buf[i]
+            c.x = pr.x
+            c.d = pr.d
+            c.z = pr.z if pr.z is not None else (
+                self._surface_z_at(pr.x, pr.d) - _prize_min_local_z(pr.kind, pr.radius, pr.rx, pr.ry, pr.rz)
+            )
+            c.vx = pr.vx
+            c.vd = pr.vd
+            c.vz = pr.vz
+            c.rx = pr.rx
+            c.ry = pr.ry
+            c.rz = pr.rz
+            c.wrx = pr.wrx
+            c.wry = pr.wry
+            c.wrz = pr.wrz
+            c.radius = pr.radius
+            flt = pr._finger_last_t
+            c.finger_last_t[0] = flt[0]
+            c.finger_last_t[1] = flt[1]
+            c.finger_last_t[2] = flt[2]
+            c.peak_r_off = pr._peak_r_off
+            c.first_touch_off = pr._first_touch_off
+            c.shape_idx = kind_map.get(pr.kind, 0)
+            c.peak_fingers = pr._peak_fingers
+            c.held = 1 if pr.held else 0
+            c.won = 1 if pr.won else 0
+            c.falling = 1 if pr.falling else 0
+        return n
+
+    def _sync_prizes_from_native(self, n: int) -> None:
+        buf = self._native_buf
+        prizes = self.prizes
+        for i in range(n):
+            c = buf[i]
+            pr = prizes[i]
+            pr.x = c.x
+            pr.d = c.d
+            pr.z = c.z
+            pr.vx = c.vx
+            pr.vd = c.vd
+            pr.vz = c.vz
+            pr.rx = c.rx
+            pr.ry = c.ry
+            pr.rz = c.rz
+            pr.wrx = c.wrx
+            pr.wry = c.wry
+            pr.wrz = c.wrz
+            flt = pr._finger_last_t
+            flt[0] = c.finger_last_t[0]
+            flt[1] = c.finger_last_t[1]
+            flt[2] = c.finger_last_t[2]
+            pr._peak_r_off = c.peak_r_off
+            pr._first_touch_off = c.first_touch_off
+            pr._peak_fingers = int(c.peak_fingers)
+            pr.held = c.held != 0
+            pr.won = c.won != 0
+            pr.falling = c.falling != 0
+
+    def _call_native_substep(
+        self,
+        n_pr: int,
+        sub_dt: float,
+        claw_vx: float,
+        claw_vd: float,
+        claw_vy: float,
+        claw_ve: float,
+        interact_claw: bool,
+        hub_w: tuple[float, float, float] | None,
+        caps: list[tuple[int, tuple[float, float, float], tuple[float, float, float], float]] | None,
+    ) -> tuple[bool, float, float, bool, float, float, float]:
+        c_in = self._native_claw_in
+        c_in.ox = CLAW_OFFSET_X + self.x
+        c_in.od = CLAW_OFFSET_D + self.d
+        c_in.oz = YOKE_HOME_TOP_Z - self.claw_y
+        c_in.claw_vx = claw_vx
+        c_in.claw_vd = claw_vd
+        c_in.claw_vy = claw_vy
+        c_in.claw_ve = claw_ve
+        c_in.swing_x = self.swing_x
+        c_in.swing_d = self.swing_d
+        c_in.swing_vx = self._swing_vx
+        c_in.swing_vd = self._swing_vd
+        if interact_claw and hub_w is not None and caps is not None:
+            c_in.hub_w[0] = hub_w[0]
+            c_in.hub_w[1] = hub_w[1]
+            c_in.hub_w[2] = hub_w[2]
+            n_caps = min(len(caps), _NATIVE_MAX_CAPS)
+            c_in.n_caps = n_caps
+            for ci in range(n_caps):
+                fi, a_pt, b_pt, r_seg = caps[ci]
+                c_in.caps_fi[ci] = fi
+                c_in.caps_a[ci][0] = a_pt[0]
+                c_in.caps_a[ci][1] = a_pt[1]
+                c_in.caps_a[ci][2] = a_pt[2]
+                c_in.caps_b[ci][0] = b_pt[0]
+                c_in.caps_b[ci][1] = b_pt[1]
+                c_in.caps_b[ci][2] = b_pt[2]
+                c_in.caps_r[ci] = r_seg
+            c_in.interact_claw = 1
+        else:
+            c_in.n_caps = 0
+            c_in.interact_claw = 0
+        c_in.grip_stage = _GRIP_STAGE_TO_ID.get(self.grip_stage, 0)
+        c_in.drop_phase_hold_ok = 1 if self.drop_phase in ("GRIPPING", "SETTLING", "LIFTING", "CARRYING") else 0
+        c_in.arcade_hold_drop = 1 if self.arcade_hold_drop else 0
+        c_in.settle_mode = 0
+        c_in.grip_ma = float(self.grip_ma)
+        c_in.e_pos = self.e
+        c_in.sim_time = self.sim_time
+        c_in.sub_dt = sub_dt
+        c_in.filt_pinch_in = self._filt_pinch
+        c_in.paddle_vel_in = self._paddle_vel
+        c_in.paddle_target_until_in = self._paddle_target_until
+        c_in.n_substeps = 1
+
+        c_out = self._native_out
+        _NATIVE_PHYSICS_LIB.step_pile_and_claw(
+            self._native_buf,
+            n_pr,
+            _NATIVE_SHAPES_ARR,
+            _NATIVE_N_SHAPES,
+            ctypes.byref(c_in),
+            ctypes.byref(c_out),
+        )
+        self._filt_pinch = c_out.filt_pinch_out
+        self._paddle_vel = c_out.paddle_vel_out
+        self._paddle_target_until = c_out.paddle_target_until_out
+        return (
+            c_out.paddle_struck != 0,
+            c_out.upward_claw_force,
+            c_out.max_pinch_force,
+            c_out.grip_stalled != 0,
+            c_out.hold_backdrive_rate,
+            c_out.claw_tau_x,
+            c_out.claw_tau_y,
+        )
+
+    def _enforce_prize_boundaries_py(self, pr: Prize, settle_mode: bool = False) -> None:
+        """Pure-Python enclosure walls, corner 2040 uprights & exterior chute wall containment."""
+        if pr.won:
+            return
+        wx = CLAW_OFFSET_X + pr.x
+        wd = CLAW_OFFSET_D + pr.d
+        in_chute_xy = (
+            not settle_mode
+            and CHUTE_WORLD_X[0] <= wx <= CHUTE_WORLD_X[1]
+            and CHUTE_WORLD_Y[0] <= wd <= CHUTE_WORLD_Y[1]
+        )
+        spheres_w = _prize_world_spheres(pr)
+        if in_chute_xy:
+            dx_c = 0.0
+            dd_c = 0.0
+            for sx, sy, _sz, sr, _ox, _oy, _oz in spheres_w:
+                pl = (CHUTE_WORLD_X[0] + sr) - sx
+                if pl > dx_c:
+                    dx_c = pl
+                pr_c = (CHUTE_WORLD_X[1] - sr) - sx
+                if pr_c < dx_c:
+                    dx_c = pr_c
+                pb = (CHUTE_WORLD_Y[1] - sr) - sy
+                if pb < dd_c:
+                    dd_c = pb
+            if dx_c != 0.0:
+                pr.x += dx_c
+                if (dx_c > 0.0 and pr.vx < 0.0) or (dx_c < 0.0 and pr.vx > 0.0):
+                    pr.vx = -pr.vx * 0.25
+            if dd_c < 0.0:
+                pr.d += dd_c
+                if pr.vd > 0.0:
+                    pr.vd = -pr.vd * 0.25
+            return
+
+        z_wall_top = 999.0 if settle_mode else CHUTE_Z_MAX
+        cdx = cdd = cdz = 0.0
+        for sx, sy, sz, sr, _ox, _oy, _oz in spheres_w:
+            sx += cdx
+            sy += cdd
+            sz += cdz
+            if sz - sr < z_wall_top:
+                qx = min(max(sx, 10.0), CHUTE_WORLD_X[1])
+                qy = min(max(sy, 5.0), CHUTE_WORLD_Y[1])
+                qz = min(max(sz, 0.0), z_wall_top)
+                vx, vy, vz = sx - qx, sy - qy, sz - qz
+                d2 = vx * vx + vy * vy + vz * vz
+                if d2 < sr * sr:
+                    if d2 > 1e-8:
+                        dist = math.sqrt(d2)
+                        pen = sr - dist
+                        cdx += (vx / dist) * pen
+                        cdd += (vy / dist) * pen
+                        cdz += (vz / dist) * pen
+                    else:
+                        px = (CHUTE_WORLD_X[1] + sr) - sx
+                        pd = (CHUTE_WORLD_Y[1] + sr) - sy
+                        pz = (z_wall_top + sr) - sz
+                        if not settle_mode and pz <= px and pz <= pd and pz < sr * 1.3:
+                            cdz += pz
+                        elif px <= pd:
+                            cdx += px
+                        else:
+                            cdd += pd
+        if cdx or cdd or cdz:
+            pr.x += cdx
+            pr.d += cdd
+            pr.z += cdz
+            if cdx > 0.0 and pr.vx < 0.0:
+                pr.vx = -pr.vx * 0.25
+            if cdd > 0.0 and pr.vd < 0.0:
+                pr.vd = -pr.vd * 0.25
+            if cdz > 0.0 and pr.vz < 0.0:
+                pr.vz = -pr.vz * 0.25
+
+        for sx, sy, _sz, sr, _ox, _oy, _oz in spheres_w:
+            sx += cdx
+            sy += cdd
+            for ux0, ux1, uy0, uy1 in _UPRIGHTS_XY_WORLD:
+                qx = min(max(sx, ux0), ux1)
+                qy = min(max(sy, uy0), uy1)
+                vx, vy = sx - qx, sy - qy
+                d2 = vx * vx + vy * vy
+                if d2 < sr * sr and d2 > 1e-8:
+                    dist = math.sqrt(d2)
+                    pen = sr - dist
+                    nx, ny = vx / dist, vy / dist
+                    pr.x += nx * pen
+                    pr.d += ny * pen
+                    cdx += nx * pen
+                    cdd += ny * pen
+
+        min_sx = min(sx + cdx - sr for sx, _sy, _sz, sr, *_ in spheres_w)
+        max_sx = max(sx + cdx + sr for sx, _sy, _sz, sr, *_ in spheres_w)
+        min_sy = min(sy + cdd - sr for _sx, sy, _sz, sr, *_ in spheres_w)
+        max_sy = max(sy + cdd + sr for _sx, sy, _sz, sr, *_ in spheres_w)
+        if min_sx < PLAYFIELD_X_MIN_WORLD:
+            pr.x += PLAYFIELD_X_MIN_WORLD - min_sx
+            if pr.vx < 0.0:
+                pr.vx = -pr.vx * 0.28
+        elif max_sx > PLAYFIELD_X_MAX_WORLD:
+            pr.x -= max_sx - PLAYFIELD_X_MAX_WORLD
+            if pr.vx > 0.0:
+                pr.vx = -pr.vx * 0.28
+        if min_sy < PLAYFIELD_D_MIN_WORLD:
+            pr.d += PLAYFIELD_D_MIN_WORLD - min_sy
+            if pr.vd < 0.0:
+                pr.vd = -pr.vd * 0.28
+        elif max_sy > PLAYFIELD_D_MAX_WORLD:
+            pr.d -= max_sy - PLAYFIELD_D_MAX_WORLD
+            if pr.vd > 0.0:
+                pr.vd = -pr.vd * 0.28
+
     def _step_prizes_and_claw_contacts(
         self,
         sub_dt: float,
@@ -1413,6 +2054,7 @@ class NecroClawMachine:
         interact_claw: bool,
         hub_w: tuple[float, float, float] | None = None,
         caps: list[tuple[int, tuple[float, float, float], tuple[float, float, float], float]] | None = None,
+        settle_mode: bool = False,
     ) -> tuple[bool, float, float, bool, float, float, float]:
         """Single 240 Hz rigid-body sub-step for compound prizes, 5-capsule fingers, StallGuard, arcade backdrive & chute.
 
@@ -1854,44 +2496,15 @@ class NecroClawMachine:
                 pr.wry *= ang_drag
                 pr.wrz *= ang_drag
 
-            # Exterior prize-chute walls (64..124 mm high; carried prizes above Z=124 clear the lip!)
-            if not pr.won and (pr.z - pr.radius) < CHUTE_Z_MAX and pr.z < (CHUTE_Z_MAX + pr.radius * 0.6):
-                wx = CLAW_OFFSET_X + pr.x
-                wd = CLAW_OFFSET_D + pr.d
-                near_x_wall = CHUTE_WORLD_X[1] <= wx < CHUTE_WORLD_X[1] + pr.radius and CHUTE_WORLD_Y[0] <= wd <= CHUTE_WORLD_Y[1] + pr.radius * 0.5
-                near_d_wall = CHUTE_WORLD_Y[1] <= wd < CHUTE_WORLD_Y[1] + pr.radius and CHUTE_WORLD_X[0] <= wx <= CHUTE_WORLD_X[1] + pr.radius * 0.5
-                if near_x_wall and pr.vx < 0:
-                    pr.x = (CHUTE_WORLD_X[1] + pr.radius) - CLAW_OFFSET_X
-                    pr.vx = -pr.vx * 0.25
-                if near_d_wall and pr.vd < 0:
-                    pr.d = (CHUTE_WORLD_Y[1] + pr.radius) - CLAW_OFFSET_D
-                    pr.vd = -pr.vd * 0.25
-
-            # Playfield acrylic boundaries (allow winning prizes inside chute X=[37,147] to exit -D freely)
-            if not pr.won and not in_chute_xy:
-                if pr.x < 0.0:
-                    pr.x = 0.0
-                    if pr.vx < 0.0:
-                        pr.vx = -pr.vx * 0.3
-                elif pr.x > X_MAX_MM:
-                    pr.x = X_MAX_MM
-                    if pr.vx > 0.0:
-                        pr.vx = -pr.vx * 0.3
-                if pr.d < FRONT_MIN_D:
-                    pr.d = FRONT_MIN_D
-                    if pr.vd < 0.0:
-                        pr.vd = -pr.vd * 0.3
-                elif pr.d > D_MAX_MM:
-                    pr.d = D_MAX_MM
-                    if pr.vd > 0.0:
-                        pr.vd = -pr.vd * 0.3
+            # Exterior prize-chute walls, corner 2040 uprights & outer acrylic enclosure walls
+            self._enforce_prize_boundaries_py(pr, settle_mode=settle_mode)
 
             pr.falling = (not pr.won) and (not pr.held) and (
                 pr.z > floor_z + 2.0 or abs(pr.vz) > 25.0 or (in_chute_xy and abs(pr.vd) > 8.0)
             )
 
         # 2. Full 3D compound-shape rigid-body pile collisions across ALL non-won prizes
-        self._resolve_prize_collisions(sub_dt)
+        self._resolve_prize_collisions(sub_dt, settle_mode=settle_mode)
 
         return paddle_struck, upward_claw_force, max_pinch_force, grip_stalled, hold_backdrive_rate, claw_tau_x, claw_tau_y
 
@@ -1930,6 +2543,9 @@ class NecroClawMachine:
         e_end_target = self.e
         e_cur = prev_e
 
+        use_native = _NATIVE_PHYSICS_LIB is not None and len(self.prizes) > 0
+        n_native_prizes = self._sync_prizes_to_native() if use_native else 0
+
         for step_i in range(steps):
             frac = (step_i + 1) / steps
             self.x = prev_x + (x_end_target - prev_x) * frac
@@ -1946,11 +2562,18 @@ class NecroClawMachine:
             else:
                 hub_w, caps = None, None
 
-            struck, up_f_prizes, pinch_f, stalled, backdrive_rate, c_tau_x, c_tau_y = (
-                self._step_prizes_and_claw_contacts(
-                    sub_dt, new_vx, new_vd, self._claw_vy, claw_ve, interact_claw, hub_w=hub_w, caps=caps
+            if use_native:
+                struck, up_f_prizes, pinch_f, stalled, backdrive_rate, c_tau_x, c_tau_y = (
+                    self._call_native_substep(
+                        n_native_prizes, sub_dt, new_vx, new_vd, self._claw_vy, claw_ve, interact_claw, hub_w, caps
+                    )
                 )
-            )
+            else:
+                struck, up_f_prizes, pinch_f, stalled, backdrive_rate, c_tau_x, c_tau_y = (
+                    self._step_prizes_and_claw_contacts(
+                        sub_dt, new_vx, new_vd, self._claw_vy, claw_ve, interact_claw, hub_w=hub_w, caps=caps
+                    )
+                )
             if struck:
                 any_paddle_struck = True
             if self.drop_phase == "GRIPPING" and self.e > 2.0:
@@ -2058,6 +2681,9 @@ class NecroClawMachine:
                 if self._paddle_vel > 0:
                     self._paddle_vel = 0.0
 
+        if use_native:
+            self._sync_prizes_from_native(n_native_prizes)
+
         # Final post-substep exact deck floor clamp so NO finger tip ever clips below Z=64.0
         if interact_claw:
             hub_w, caps = self._build_claw_capsules_world()
@@ -2092,7 +2718,7 @@ class NecroClawMachine:
             self.prize_falling_hit_at = -1.0
             self.trigger_win_switch()
 
-    def _resolve_prize_collisions(self, dt: float) -> None:
+    def _resolve_prize_collisions(self, dt: float, settle_mode: bool = False) -> None:
         """Full 3D compound multi-sphere rigid-body collisions across ALL non-won prizes."""
         active = [p for p in self.prizes if not p.won]
         n = len(active)
@@ -2229,6 +2855,8 @@ class NecroClawMachine:
                         p1.z = f1
                     if p2.z < f2:
                         p2.z = f2
+                    self._enforce_prize_boundaries_py(p1, settle_mode=settle_mode)
+                    self._enforce_prize_boundaries_py(p2, settle_mode=settle_mode)
                     z1 = p1.z
                     spheres_cache[i] = None
                     spheres_cache[j] = None
@@ -2243,23 +2871,26 @@ class NecroClawMachine:
             # Capture BEFORE VKB / continuous jog updates so physics computes true velocity
             prev_x, prev_d, prev_y, prev_e = self.x, self.d, self.y, self.e
 
-            # Native Windows winmm VKB flight stick polling (only when /sim3d client is visible)
+            # Native Windows winmm multi-vendor stick polling (VKB + Thrustmaster T.16000M FCS)
             if self.vkb_enabled and self.sim_time <= self._client_visible_until:
-                native_ok, devs, ax, ay, trig = self._vkb_poller.poll()
+                native_ok, devs, ax, ay, trig, speed_pct, sniper = self._vkb_poller.poll()
                 self.vkb_native = native_ok
                 self.vkb_devices = devs
+                self.vkb_speed_pct = speed_pct
+                self.vkb_sniper = sniper
                 if native_ok:
                     trig_edge = trig and not self._trigger_prev
                     self._trigger_prev = trig
                     self.vkb_trigger = trig
                     if trig_edge:
                         self.trigger_primary_action("vkb")
-                    self.apply_analog_stick(ax, ay, dt)
+                    self.apply_analog_stick(ax, ay, dt, speed_pct=speed_pct, sniper=sniper)
             elif not self.vkb_enabled:
                 self._trigger_prev = False
                 self.vkb_trigger = False
                 self.vkb_x = 0.0
                 self.vkb_y = 0.0
+                self.vkb_sniper = False
 
             # Continuous held keyboard / D-pad velocity jog (zero discrete step stutter)
             if self.sim_time < self._jog_vel_until:
@@ -2609,6 +3240,8 @@ class NecroClawMachine:
                     "x": round(self.vkb_x, 3),
                     "y": round(self.vkb_y, 3),
                     "trigger": self.vkb_trigger,
+                    "speed_pct": self.vkb_speed_pct,
+                    "sniper": self.vkb_sniper,
                     "active": self.sim_time < self.vkb_active_until,
                 },
                 "prizes": [
@@ -2822,8 +3455,16 @@ def _make_handler(machine: NecroClawMachine):
                     raw_x = body.get("x", 0.0)
                     raw_y = body.get("y", 0.0)
                     raw_dt = body.get("dt", 0.045)
+                    raw_sp = body.get("speed_pct", None)
+                    raw_sniper = body.get("sniper", None)
                 try:
-                    machine.apply_analog_stick(float(raw_x), float(raw_y), float(raw_dt))
+                    machine.apply_analog_stick(
+                        float(raw_x),
+                        float(raw_y),
+                        float(raw_dt),
+                        speed_pct=int(raw_sp) if raw_sp is not None else None,
+                        sniper=bool(raw_sniper) if raw_sniper is not None else None,
+                    )
                 except (TypeError, ValueError):
                     self._json(400, {"ok": False, "error": "bad_stick_values"})
                     return
@@ -2918,6 +3559,31 @@ def _make_handler(machine: NecroClawMachine):
                     self._json(404, {"ok": False, "error": "sim3d_not_found"})
                     return
                 self._send_bytes(200, "text/html; charset=utf-8", html_path.read_bytes(), cache_control="no-cache")
+            elif raw_path.startswith("/web3d/textures/"):
+                raw_name = raw_path[len("/web3d/textures/"):]
+                dec_name = decoded_path[len("/web3d/textures/"):]
+                if (
+                    not raw_name
+                    or raw_name != dec_name
+                    or ".." in dec_name
+                    or "/" in dec_name
+                    or "\\" in dec_name
+                    or "\x00" in dec_name
+                    or not _WEB3D_NAME_RE.match(dec_name)
+                ):
+                    self._json(404, {"ok": False, "error": "invalid_texture_name"})
+                    return
+                ext = Path(dec_name).suffix.lower()
+                if ext not in _TEXTURE_EXTS:
+                    self._json(404, {"ok": False, "error": "unsupported_texture_extension"})
+                    return
+                mime = _WEB3D_MIME[ext]
+                tex_dir = (WEB3D_DIR / "textures").resolve()
+                target = (tex_dir / dec_name).resolve()
+                if target.parent != tex_dir or not target.is_file():
+                    self._json(404, {"ok": False, "error": "texture_not_found"})
+                    return
+                self._send_bytes(200, mime, target.read_bytes(), cache_control="public, max-age=86400")
             elif raw_path.startswith("/web3d/"):
                 raw_name = raw_path[len("/web3d/"):]
                 dec_name = decoded_path[len("/web3d/"):]

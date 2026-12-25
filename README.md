@@ -1,24 +1,24 @@
 # NecroClaw — by TH3D Studio
 
 > **Six Dead Enders. One Undead Arcade.**  
-> An open-source, Wi-Fi-controlled livestream claw machine resurrected from retired Ender 3 / Ender 3 Pro printers — powered by a **TH3D EZBoard V2**, custom **STM32F405 OpenBLT arcade firmware**, a **salvaged Ender 3 `12864` LCD**, a **hardened ESP32 Wi-Fi appliance** built for Streamlabs OBS, and a **real-time RTX & WebGL2 BVH path-traced 3D digital twin**.
+> An open-source, Wi-Fi-controlled livestream claw machine resurrected from retired Ender 3 / Ender 3 Pro printers — powered by a **TH3D EZBoard V2**, custom **STM32F405 OpenBLT arcade firmware**, a **salvaged Ender 3 `12864` LCD**, a **hardened ESP32 / ESP32-S3 USB-OTG flight-stick appliance** built for Streamlabs OBS, and a **native Windows `NecroClaw.exe` RTX 3D digital twin** backed by a **compiled Rust `240 Hz` physics DLL**.
 
-![NecroClaw RTX 3D Digital Twin — Claw Plunged on Prize Pile with Hoist Belt Slack](images/hero.png)
+![NecroClaw Native Windows RTX 3D Digital Twin — Bright 4800K 2K Workshop & 75-Toy Pit](images/hero.png)
 
-> **Status: Hardware-Ready Design, Dual-MCU Firmwares & Full RTX 3D Digital Twin.**  
-> All **34 STLs** are repaired, watertight, and oriented flat on `Z = 0.0` (`53` instances locked to `cad/claw-machine.step`). Both **STM32F405 (`EZBoard V2`)** and **ESP32-WROOM-32** PlatformIO firmwares build cleanly. The **120 Hz / 240 Hz physics digital twin** passes **11/11 automated verification suites** and runs locally before you spend a dollar on parts.
+> **Status: Hardware-Ready Design, Dual-MCU Firmwares (incl. ESP32-S3 T.16000M USB Host) & Native Windows `NecroClaw.exe` App.**  
+> All **34 STLs** are repaired, watertight, and oriented flat on `Z = 0.0` (`53` instances locked to `cad/claw-machine.step`). All **3 PlatformIO firmwares** (`ezboard_v2`, `esp32dev`, `esp32s3_n16r8`), the **Rust `240 Hz` physics DLL** (`0.495 ms/step`), and the **`.NET 9` WebView2 `NecroClaw.exe`** desktop app compile cleanly with **0 warnings**. Passes **11/11 automated verification suites**.
 
 ---
 
 ## Visual Showcase (Captured Live on RTX 4090)
 
-| Gantry Gates GT2 Belts & `0.20 mm` FDM Prints | Claw `T8x2` Helix, Plum Coupler & Slack Straps |
+| Gantry Gates GT2 Belts, Spool Grooves & `0.20 mm` FDM | Unobstructed Claw Plunged in 75-Toy Pile |
 | :---: | :---: |
-| ![Gates GT2 Copper Teeth, Back Markings, Spool Sleeves & CoreXY FDM Layer Lines](images/gantry-gt2-fdm.png)<br/>*`cam=6` — `GATES GT2 • 6MM` markings, tan/copper `2 mm` woven nylon teeth, shrinking spool sleeves & CoreXY `0.20 mm` layer beads (`142 FPS`, RTX ON)* | ![T8x2 Oil-Burnished Leadscrew, Brass Nut, Plum Coupler & Bowed Hoist Straps](images/claw-t8x2-drivetrain.png)<br/>*`cam=2` — Greased `T8x2` single-start helix (`4.4` turns/stroke), high-contrast plum coupler, brass 4-bolt flange nut & curved slack hoist ribbons (`93 FPS`, RTX ON)* |
+| ![Aligned Gates GT2 Copper Teeth, Back Markings, Recessed Spool Sleeves & 2K Pegboard](images/gantry-gt2-fdm.png)<br/>*`cam=6` — Fixed `pulley_x` & coaxial `F695` alignment, `GATES GT2 • 6MM` markings, recessed spool drum sleeves & 2K Nano Banana pegboard* | ![Unobstructed Claw Plunged onto Plush Octopus, Loot Boxes & T8x2 Screw](images/claw-t8x2-drivetrain.png)<br/>*`cam=2` — Greased `T8x2` single-start helix, plum coupler, 2K minky `plush_octopus`, TH3D `maker_loot_box`, ducks, spools & trophies* |
 
-| Stock Ender 3 `12864` Steel LCD Bracket | TH3D Maple Butcher-Block Workshop (Attract Mode) |
+| Glare-Free Stock Ender 3 `12864` Steel LCD Bracket | Earlier Workshop Attract View |
 | :---: | :---: |
-| ![Stock Ender 3 Brake-Bent Steel 12864 LCD Bracket & Rotary Knob](images/ender3-12864-lcd.png)<br/>*`cam=3` — Brake-bent black sheet-metal mount, live `128×64` ST7920 `CanvasTexture`, silver bezel, `EXP1` ribbon & knurled rotary encoder* | ![NecroClaw Real Workbench Workshop Environment](images/workbench-attract.png)<br/>*`cam=1` — Grounded 14-stave maple workbench, ESD soldering mat, pegboard tools, wound filament spools, calipers & refractive PMMA acrylic* |
+| ![Glare-Free Stock Ender 3 Brake-Bent Steel 12864 LCD Bracket & Rotary Knob](images/ender3-12864-lcd.png)<br/>*`cam=3` — Glare-free brake-bent black steel mount, live `128×64` ST7920 `CanvasTexture`, silver bezel, `EXP1` ribbon & 2K ESD mat* | ![NecroClaw Real Workbench Workshop Environment](images/workbench-attract.png)<br/>*`cam=1` — Grounded maple butcher-block workbench, ESD soldering mat, pegboard tools, wound filament spools, calipers & PMMA acrylic* |
 
 | BVH GPU Path-Traced Mode (`48 SPP`, 4 Bounces) |
 | :---: |
@@ -80,21 +80,22 @@ flowchart LR
 
 ---
 
-## Quick Start (Try It Right Now — No Hardware Needed!)
+## Quick Start — Native Windows App (`NecroClaw.exe`)
+
+Double-click **`NecroClaw.bat`** (or run `app\NecroClawDesktop\bin\Release\net9.0-windows\NecroClaw.exe`) — launches a standalone dark-themed `.NET 9` + WebView2 D3D11 window (`1600×960`, **`F11` / `Alt+Enter`** borderless fullscreen, zero browser UI) with a Win32 Job Object that auto-starts and cleanly exits the `120 Hz` Rust-accelerated backend!
 
 ```bash
-python -m pip install trimesh manifold3d numpy scipy
-python software/necroclaw_sim.py                  # Full 3D RTX WebGL2 app window + 120 Hz API (:8088)
-python software/necroclaw_sim.py --port 8088      # Custom HTTP port (auto-falls back if busy)
+NecroClaw.bat                                     # Launch native NecroClaw.exe (builds if missing)
+python software/necroclaw_sim.py                  # Also launches NecroClaw.exe by default
+python software/necroclaw_sim.py --browser        # Optional Edge/Chrome --app= fallback
 python software/necroclaw_sim.py --headless       # Headless 120 Hz physics + REST API server only
 python software/necroclaw_sim.py --self-test      # Smoke-test STEP manifest, STLs, sim_state & v1 API
-python software/necroclaw_sim.py --tk             # Legacy 2D Tkinter simulator fallback
 ```
 
-> Open **`http://127.0.0.1:8088/sim3d`** in any WebGL2 browser. Useful URL flags: **`?mode=fast`** (boot straight into RTX OFF Turbo), **`?mode=pathtrace`**, **`?cam=1..7`**, **`?cutaway=1`**, **`?env=studio`**.
+> Desktop graphics quality unlocked automatically: **native 100% HiDPI (`DPR ≤ 2.0`)**, **`4096×4096` soft shadows**, **`16×` anisotropic filtering**, **19 seamless `2048×2048` 2K Nano Banana PBR textures + `4096×2048` `4800K` workshop HDRI**, **75-toy 3-layer wall-to-wall arcade pit** (`0.495 ms/step` Rust DLL), and **full-res `1.0` `256 SPP` BVH GPU Path-Tracing**.
 
 ### Simulator Controls
-- **VKB Flight Sticks (HOSAS / HOTAS, native `VID 0x231D` + Web Gamepad fallback)** — Smooth proportional analog gantry motion (`6%` deadzone, `1.25` expo, `180 mm/s`); **Main Trigger (Stage 1)** starts a new game when idle (or from `WIN`/`MISS`) and drops the claw while playing *(3Dconnexion / SpaceMouse `VID 0xBEEF` ignored automatically; click the `🕹️ VKB` pill to pause/resume)*
+- **VKB (`VID 0x231D`) & Thrustmaster T.16000M FCS (`VID 0x044F`) Flight Sticks** — Smooth proportional analog gantry motion (`6%` deadzone, `1.25` expo, `180 mm/s`); **Main Trigger (Stage 1)** starts a new game when idle and drops the claw while playing; **T.16000M throttle slider** trims speed `40%–100%`; **Btn 2** holds `50%` sniper precision *(3Dconnexion `0xBEEF` ignored automatically)*
 - **Hold `WASD` / `Arrow keys`** *(or hold HUD D-pad buttons)* — Smooth continuous analog velocity jog (`170 mm/s`, auto-starts PLAY)
 - **`Space`** — Drop claw (or start game when idle)
 - **`Q` / `E`** *(or drag / scroll HUD rotary knob)* — Turn `12864` rotary encoder CCW / CW
@@ -218,12 +219,15 @@ pio run
 
 Copy `.pio/build/ezboard_v2/SDCARD/firmware.bin` onto a FAT32 MicroSD card, insert into the EZBoard V2, and power cycle. TH3D's OpenBLT bootloader flashes at offset `0x0800C000` automatically and renames the file to `FIRMWARE.CUR`.
 
-### 2. ESP32-WROOM-32 Wi-Fi Controller
+### 2. ESP32-WROOM-32 or ESP32-S3-DevKitC-1 `N16R8` (T.16000M USB Host!)
 
 ```bash
 cd firmware/esp32-wifi
-pio run -t upload
+pio run -e esp32dev -t upload         # Classic ESP32-WROOM-32 (Header N + GPIO27 win switch)
+pio run -e esp32s3_n16r8 -t upload    # Dual-USB-C ESP32-S3 N16R8 (native USB-OTG T.16000M + GPIO4 win switch)
 ```
+
+> For `ESP32-S3 N16R8`, bridge the **`IN-OUT` / `USB-OTG`** solder jumper behind the top-left `USB` port, add a `470 µF` cap across `5V`/`GND`, plug the T.16000M via a USB-C → USB-A OTG adapter, and **always flash via the `COM` port** (see [`docs/BUILD.md`](docs/BUILD.md)).
 
 On first boot (or if your Wi-Fi is unreachable), connect to **`NecroClaw-Setup`** (password: `th3dstudio`), browse to `http://192.168.4.1`, enter your Wi-Fi credentials, and check USB Serial for your auto-generated **`X-API-Key`**. Once connected, visit:
 - **`http://necroclaw.local/`** — Operator Control Deck

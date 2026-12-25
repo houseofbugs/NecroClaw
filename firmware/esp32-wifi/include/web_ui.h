@@ -20,7 +20,7 @@ h1{margin:0;font-size:1.25rem;letter-spacing:.08em;color:var(--acid)}h1 span{col
 button{background:#1f2e28;color:var(--txt);border:1px solid #355246;border-radius:8px;padding:12px;font-weight:700;cursor:pointer}
 button:hover{border-color:var(--acid);color:var(--acid)}button.drop{background:#39ff6a;color:#08120c;border-color:#39ff6a}
 button.estop{background:#ff4559;color:#fff;border-color:#ff4559;width:100%}
-input{width:100%;padding:8px 10px;border-radius:6px;border:1px solid var(--line);background:#0c110f;color:var(--txt);margin:4px 0 10px}
+input,select{width:100%;padding:8px 10px;border-radius:6px;border:1px solid var(--line);background:#0c110f;color:var(--txt);margin:4px 0 10px}
 label{font-size:.8rem;color:var(--mut)}.row{display:flex;gap:8px}.row>*{flex:1}
 pre{background:#0b0f0e;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:.78rem;overflow:auto;max-height:170px;margin:8px 0 0}
 a{color:var(--acid)}
@@ -65,12 +65,16 @@ a{color:var(--acid)}
   <div class="card">
     <h3>Tuning &amp; Wi-Fi Setup</h3>
     <div class="row">
-      <div><label>Drop Depth (mm)</label><input id="dropmm" type="number" min="20" max="195" value="180"></div>
+      <div><label>Drop Depth (mm)</label><input id="dropmm" type="number" min="20" max="220" value="216"></div>
       <div><label>Grip Current (mA)</label><input id="gripma" type="number" min="250" max="950" value="450"></div>
     </div>
     <div class="row">
       <div><label>Step Size (mm)</label><input id="stepmm" type="number" min="5" max="60" value="20"></div>
       <div><label>Turn Seconds</label><input id="turnsec" type="number" min="15" max="120" value="45"></div>
+    </div>
+    <div class="row">
+      <div><label>USB Stick Policy</label><select id="stickpol"><option value="queue_respect">Queue Respect</option><option value="operator_override">Operator Override</option></select></div>
+      <div><label>Arcade Hold Drop</label><select id="arcadehold"><option value="0">Standard Hold</option><option value="1">Two-Stage Arcade</option></select></div>
     </div>
     <button style="width:100%;margin-bottom:14px" onclick="saveCfg()">Save Tuning</button>
     <label>Wi-Fi SSID</label><input id="ssid" placeholder="Network name">
@@ -89,13 +93,13 @@ async function act(path,body){
   poll();
 }
 function mv(dir){act('/api/v1/move',{user:'operator',dir});}
-function saveCfg(){act('/api/v1/config',{drop_mm:+dropmm.value,grip_ma:+gripma.value,step_mm:+stepmm.value,turn_seconds:+turnsec.value});}
+function saveCfg(){act('/api/v1/config',{drop_mm:+dropmm.value,grip_ma:+gripma.value,step_mm:+stepmm.value,turn_seconds:+turnsec.value,stick_policy:stickpol.value,arcade_hold:+arcadehold.value});}
 async function poll(){
   try{
     const s=await (await fetch('/api/v1/status')).json();
     pill.textContent=s.mode+(s.stm32_online?'':' (STM32 OFFLINE)');
     pill.className='badge'+((s.mode==='FAULT'||!s.stm32_online)?' bad':'');
-    st.textContent=JSON.stringify({x:s.x,d:s.d,y:s.y,homed:s.homed,can_drop:s.can_drop,phase:s.phase,player:s.player,time_left:s.time_left,wins:s.wins,plays:s.plays},null,2);
+    st.textContent=JSON.stringify({x:s.x,d:s.d,y:s.y,homed:s.homed,can_drop:s.can_drop,phase:s.phase,player:s.player,time_left:s.time_left,wins:s.wins,plays:s.plays,usb_stick:s.usb_stick},null,2);
     qlist.textContent=JSON.stringify(s.queue,null,2);
   }catch(e){pill.textContent='OFFLINE';pill.className='badge bad';}
 }
@@ -133,13 +137,14 @@ html,body{margin:0;background:transparent;overflow:hidden;font-family:system-ui,
 async function poll(){
   try{
     const s=await (await fetch('/api/v1/status')).json();
-    pl.textContent=s.player?s.player:'TYPE !PLAY TO JOIN';
+    const dispName=s.player?(s.player==='arcade_stick'?'P:ARCADE':s.player):'TYPE !PLAY TO JOIN';
+    pl.textContent=dispName;
     q.textContent='QUEUE: '+s.queue.length;
     st.textContent=s.mode;
     tm.textContent=(s.mode==='PLAY')?(s.time_left+'s'):'--';
     const pct=s.turn_seconds?Math.min(100,(s.time_left/s.turn_seconds)*100):0;
     bar.style.width=(s.mode==='PLAY'?pct:0)+'%';
-    if(s.mode==='WIN'){wn.textContent=s.player||'CHAMPION';wb.classList.add('show');}
+    if(s.mode==='WIN'){wn.textContent=(s.player==='arcade_stick'?'P:ARCADE':(s.player||'CHAMPION'));wb.classList.add('show');}
     else{wb.classList.remove('show');}
   }catch(e){}
 }

@@ -90,7 +90,7 @@ PARENT_ORIGINS_STEP_MM: dict[str, list[float]] = {
     "paddle": [45.0, 18.4, 60.0],  # M3x20 pivot hinge on left side of prize-paddle
     "gantry": [0.0, STEP_REF_GANTRY_D, 0.0],  # Moves in D with gantry
     "carriage": [STEP_REF_CLAW_X, STEP_REF_GANTRY_D, 0.0],  # Moves in (X, D)
-    "hoist_spool": [203.0, 182.8, 572.5],  # Child of carriage (shaft axis [0, -1, 0])
+    "hoist_spool": [203.0, 182.8, 572.5],  # Child of carriage (shaft axis [0, 1, 0])
     "claw_body": [STEP_REF_CLAW_X, STEP_REF_CLAW_D, STEP_REF_YOKE_TOP_Z],  # Pendulum pivot at yoke top
     "nut_carrier": [STEP_REF_CLAW_X, STEP_REF_CLAW_D, 356.79],  # Child of claw_body; translates +e along +Z
     "finger_0": [STEP_REF_CLAW_X, STEP_REF_CLAW_D + 32.864, 341.362],
@@ -350,10 +350,10 @@ _PART_SPECS: dict[str, dict[str, Any]] = {
             # All 3 centered on their shaft axes (flange faces [9,235,566], [36,410,549.3], [394,410,549.3])
             {
                 "pos_mm": [9.0, 26.75, 566.0],
-                "rot_deg": [-90.0, 0.0, 0.0],
+                "rot_deg": [90.0, 0.0, 0.0],
                 "parent": "gantry",
                 "shaft_origin_mm": [9.0, 20.0, 566.0],
-                "spin_axis_cad": [0.0, 1.0, 0.0],
+                "spin_axis_cad": [0.0, -1.0, 0.0],
                 "spin_source": "pulley_x_rad",
             },
             {
@@ -369,7 +369,7 @@ _PART_SPECS: dict[str, dict[str, Any]] = {
                 "rot_deg": [0.0, -90.0, 0.0],
                 "parent": "frame",
                 "shaft_origin_mm": [394.0, 410.0, 549.3],
-                "spin_axis_cad": [-1.0, 0.0, 0.0],
+                "spin_axis_cad": [1.0, 0.0, 0.0],
                 "spin_source": "pulley_d_rad",
             },
         ],
@@ -413,11 +413,11 @@ _PART_SPECS: dict[str, dict[str, Any]] = {
                 "rot_deg": [90.0, 0.0, 0.0],
                 "parent": "hoist_spool",
                 "shaft_origin_mm": [203.0, 197.0, 572.5],
-                "spin_axis_cad": [0.0, -1.0, 0.0],
+                "spin_axis_cad": [0.0, 1.0, 0.0],
                 "spin_source": "spool_rad",
             },
         ],
-        "notes": "Shaft axis [0,-1,0] aligned by Rx(+90 deg) inside hoist_spool pivot at [203.0, 182.8, 572.5] (child of carriage). Pure axial spin by spool_rad = y/18.0.",
+        "notes": "Shaft axis [0,1,0] aligned by Rx(+90 deg) inside hoist_spool pivot at [203.0, 182.8, 572.5] (child of carriage). Pure axial spin by spool_rad = y/18.0 paying downward on +X tangent.",
     },
     # --- Articulating 3-Finger Claw (child of claw_body pivot at [215, 185, 460 - y]) ---
     "claw-yoke.stl": {
@@ -632,32 +632,32 @@ def _build_hardware_kinematics() -> dict[str, Any]:
 
     v_slot_wheels = [
         # 6x gantry trolley wheels (roll around X by wheel_d_rad)
-        {"id": "wheel_tl_f", "center_mm": [20.0, 190.0, 530.35], "od_mm": 23.9, "width_mm": 11.0, "axis": [1.0, 0.0, 0.0], "parent": "gantry", "spin_source": "wheel_d_rad"},
-        {"id": "wheel_tl_r", "center_mm": [20.0, 240.0, 530.35], "od_mm": 23.9, "width_mm": 11.0, "axis": [1.0, 0.0, 0.0], "parent": "gantry", "spin_source": "wheel_d_rad"},
-        {"id": "wheel_tl_b", "center_mm": [20.0, 215.0, 469.65], "od_mm": 23.9, "width_mm": 11.0, "axis": [1.0, 0.0, 0.0], "parent": "gantry", "spin_source": "wheel_d_rad"},
-        {"id": "wheel_tr_f", "center_mm": [410.0, 190.0, 530.35], "od_mm": 23.9, "width_mm": 11.0, "axis": [1.0, 0.0, 0.0], "parent": "gantry", "spin_source": "wheel_d_rad"},
-        {"id": "wheel_tr_r", "center_mm": [410.0, 240.0, 530.35], "od_mm": 23.9, "width_mm": 11.0, "axis": [1.0, 0.0, 0.0], "parent": "gantry", "spin_source": "wheel_d_rad"},
-        {"id": "wheel_tr_b", "center_mm": [410.0, 215.0, 469.65], "od_mm": 23.9, "width_mm": 11.0, "axis": [1.0, 0.0, 0.0], "parent": "gantry", "spin_source": "wheel_d_rad"},
+        {"id": "wheel_tl_f", "center_mm": [20.0, 190.0, 530.35], "od_mm": 23.9, "width_mm": 11.0, "axis": [1.0, 0.0, 0.0], "parent": "gantry", "spin_source": "wheel_d_rad", "spin_sign": -1.0},
+        {"id": "wheel_tl_r", "center_mm": [20.0, 240.0, 530.35], "od_mm": 23.9, "width_mm": 11.0, "axis": [1.0, 0.0, 0.0], "parent": "gantry", "spin_source": "wheel_d_rad", "spin_sign": -1.0},
+        {"id": "wheel_tl_b", "center_mm": [20.0, 215.0, 469.65], "od_mm": 23.9, "width_mm": 11.0, "axis": [1.0, 0.0, 0.0], "parent": "gantry", "spin_source": "wheel_d_rad", "spin_sign": 1.0},
+        {"id": "wheel_tr_f", "center_mm": [410.0, 190.0, 530.35], "od_mm": 23.9, "width_mm": 11.0, "axis": [1.0, 0.0, 0.0], "parent": "gantry", "spin_source": "wheel_d_rad", "spin_sign": -1.0},
+        {"id": "wheel_tr_r", "center_mm": [410.0, 240.0, 530.35], "od_mm": 23.9, "width_mm": 11.0, "axis": [1.0, 0.0, 0.0], "parent": "gantry", "spin_source": "wheel_d_rad", "spin_sign": -1.0},
+        {"id": "wheel_tr_b", "center_mm": [410.0, 215.0, 469.65], "od_mm": 23.9, "width_mm": 11.0, "axis": [1.0, 0.0, 0.0], "parent": "gantry", "spin_source": "wheel_d_rad", "spin_sign": 1.0},
         # 3x X-carriage wheels (roll around Y_cad by wheel_x_rad)
-        {"id": "wheel_c_tl", "center_mm": [190.0, 215.0, 530.35], "od_mm": 23.9, "width_mm": 11.0, "axis": [0.0, 1.0, 0.0], "parent": "carriage", "spin_source": "wheel_x_rad"},
-        {"id": "wheel_c_tr", "center_mm": [240.0, 215.0, 530.35], "od_mm": 23.9, "width_mm": 11.0, "axis": [0.0, 1.0, 0.0], "parent": "carriage", "spin_source": "wheel_x_rad"},
-        {"id": "wheel_c_b", "center_mm": [215.0, 215.0, 489.65], "od_mm": 23.9, "width_mm": 11.0, "axis": [0.0, 1.0, 0.0], "parent": "carriage", "spin_source": "wheel_x_rad"},
+        {"id": "wheel_c_tl", "center_mm": [190.0, 215.0, 530.35], "od_mm": 23.9, "width_mm": 11.0, "axis": [0.0, 1.0, 0.0], "parent": "carriage", "spin_source": "wheel_x_rad", "spin_sign": 1.0},
+        {"id": "wheel_c_tr", "center_mm": [240.0, 215.0, 530.35], "od_mm": 23.9, "width_mm": 11.0, "axis": [0.0, 1.0, 0.0], "parent": "carriage", "spin_source": "wheel_x_rad", "spin_sign": 1.0},
+        {"id": "wheel_c_b", "center_mm": [215.0, 215.0, 489.65], "od_mm": 23.9, "width_mm": 11.0, "axis": [0.0, 1.0, 0.0], "parent": "carriage", "spin_source": "wheel_x_rad", "spin_sign": -1.0},
     ]
 
     f695_bearings = [
-        {"id": "f695_xr_1", "center_mm": [421.0, 242.0, 566.0], "z_axis": [0.0, 1.0, 0.0], "flange_mm": 15.0, "od_mm": 13.0, "id_mm": 5.0, "width_mm": 4.0, "parent": "gantry", "spin_source": "pulley_x_rad"},
-        {"id": "f695_xr_2", "center_mm": [421.0, 246.0, 566.0], "z_axis": [0.0, -1.0, 0.0], "flange_mm": 15.0, "od_mm": 13.0, "id_mm": 5.0, "width_mm": 4.0, "parent": "gantry", "spin_source": "pulley_x_rad"},
-        {"id": "f695_hoist", "center_mm": [203.0, 166.5, 572.5], "z_axis": [0.0, -1.0, 0.0], "flange_mm": 15.0, "od_mm": 13.0, "id_mm": 5.0, "width_mm": 4.0, "parent": "carriage", "spin_source": "spool_rad"},
-        {"id": "f695_dl_1", "center_mm": [43.0, 9.0, 549.3], "z_axis": [1.0, 0.0, 0.0], "flange_mm": 15.0, "od_mm": 13.0, "id_mm": 5.0, "width_mm": 4.0, "parent": "frame", "spin_source": "pulley_d_rad"},
-        {"id": "f695_dl_2", "center_mm": [47.0, 19.0, 549.3], "z_axis": [-1.0, 0.0, 0.0], "flange_mm": 15.0, "od_mm": 13.0, "id_mm": 5.0, "width_mm": 4.0, "parent": "frame", "spin_source": "pulley_d_rad"},
-        {"id": "f695_dr_1", "center_mm": [387.0, 19.0, 549.3], "z_axis": [-1.0, 0.0, 0.0], "flange_mm": 15.0, "od_mm": 13.0, "id_mm": 5.0, "width_mm": 4.0, "parent": "frame", "spin_source": "pulley_d_rad"},
-        {"id": "f695_dr_2", "center_mm": [383.0, 9.0, 549.3], "z_axis": [1.0, 0.0, 0.0], "flange_mm": 15.0, "od_mm": 13.0, "id_mm": 5.0, "width_mm": 4.0, "parent": "frame", "spin_source": "pulley_d_rad"},
+        {"id": "f695_xr_1", "center_mm": [421.0, 242.0, 566.0], "z_axis": [0.0, 1.0, 0.0], "flange_mm": 15.0, "od_mm": 13.0, "id_mm": 5.0, "width_mm": 4.0, "parent": "gantry", "spin_source": "pulley_x_rad", "spin_sign": -1.0},
+        {"id": "f695_xr_2", "center_mm": [421.0, 246.0, 566.0], "z_axis": [0.0, -1.0, 0.0], "flange_mm": 15.0, "od_mm": 13.0, "id_mm": 5.0, "width_mm": 4.0, "parent": "gantry", "spin_source": "pulley_x_rad", "spin_sign": 1.0},
+        {"id": "f695_hoist", "center_mm": [203.0, 166.5, 572.5], "z_axis": [0.0, -1.0, 0.0], "flange_mm": 15.0, "od_mm": 13.0, "id_mm": 5.0, "width_mm": 4.0, "parent": "carriage", "spin_source": "spool_rad", "spin_sign": -1.0},
+        {"id": "f695_dl_1", "center_mm": [43.0, 14.0, 549.3], "z_axis": [1.0, 0.0, 0.0], "flange_mm": 15.0, "od_mm": 13.0, "id_mm": 5.0, "width_mm": 4.0, "parent": "frame", "spin_source": "pulley_d_rad", "spin_sign": 1.0},
+        {"id": "f695_dl_2", "center_mm": [47.0, 14.0, 549.3], "z_axis": [-1.0, 0.0, 0.0], "flange_mm": 15.0, "od_mm": 13.0, "id_mm": 5.0, "width_mm": 4.0, "parent": "frame", "spin_source": "pulley_d_rad", "spin_sign": -1.0},
+        {"id": "f695_dr_1", "center_mm": [383.0, 14.0, 549.3], "z_axis": [-1.0, 0.0, 0.0], "flange_mm": 15.0, "od_mm": 13.0, "id_mm": 5.0, "width_mm": 4.0, "parent": "frame", "spin_source": "pulley_d_rad", "spin_sign": -1.0},
+        {"id": "f695_dr_2", "center_mm": [387.0, 14.0, 549.3], "z_axis": [1.0, 0.0, 0.0], "flange_mm": 15.0, "od_mm": 13.0, "id_mm": 5.0, "width_mm": 4.0, "parent": "frame", "spin_source": "pulley_d_rad", "spin_sign": 1.0},
     ]
 
     gt2_pulleys = [
-        {"id": "pulley_x", "shaft_origin_mm": [9.0, 235.0, 566.0], "center_mm": [9.0, 241.75, 566.0], "z_axis": [0.0, 1.0, 0.0], "parent": "gantry", "spin_source": "pulley_x_rad", "pitch_radius_mm": 6.3662},
-        {"id": "pulley_dl", "shaft_origin_mm": [36.0, 410.0, 549.3], "center_mm": [42.75, 410.0, 549.3], "z_axis": [1.0, 0.0, 0.0], "parent": "frame", "spin_source": "pulley_d_rad", "pitch_radius_mm": 6.3662},
-        {"id": "pulley_dr", "shaft_origin_mm": [394.0, 410.0, 549.3], "center_mm": [387.25, 410.0, 549.3], "z_axis": [-1.0, 0.0, 0.0], "parent": "frame", "spin_source": "pulley_d_rad", "pitch_radius_mm": 6.3662},
+        {"id": "pulley_x", "shaft_origin_mm": [9.0, 235.0, 566.0], "center_mm": [9.0, 241.75, 566.0], "z_axis": [0.0, 1.0, 0.0], "spin_axis_cad": [0.0, -1.0, 0.0], "parent": "gantry", "spin_source": "pulley_x_rad", "pitch_radius_mm": 6.3662},
+        {"id": "pulley_dl", "shaft_origin_mm": [36.0, 410.0, 549.3], "center_mm": [42.75, 410.0, 549.3], "z_axis": [1.0, 0.0, 0.0], "spin_axis_cad": [1.0, 0.0, 0.0], "parent": "frame", "spin_source": "pulley_d_rad", "pitch_radius_mm": 6.3662},
+        {"id": "pulley_dr", "shaft_origin_mm": [394.0, 410.0, 549.3], "center_mm": [387.25, 410.0, 549.3], "z_axis": [-1.0, 0.0, 0.0], "spin_axis_cad": [1.0, 0.0, 0.0], "parent": "frame", "spin_source": "pulley_d_rad", "pitch_radius_mm": 6.3662},
     ]
 
     steppers_nema17 = [
@@ -774,8 +774,11 @@ def _build_hardware_kinematics() -> dict[str, Any]:
             "hoist_twin": {
                 "spool_center_mm": [203.0, 182.8, 572.5],
                 "spool_radius_mm": 18.0,
+                "spool_groove_radius_mm": 12.0,
+                "spool_outer_max_mm": 15.6,
+                "spool_outer_min_mm": 12.8,
                 "belt_x_mm": 216.85,
-                "belt_d_list_mm": [177.0, 193.0],
+                "belt_d_list_mm": [177.25, 185.25],
                 "yoke_attach_z_mm": 456.0,
                 "width_mm": 6.0,
                 "thickness_mm": 1.4,

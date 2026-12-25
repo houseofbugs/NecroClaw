@@ -13,7 +13,8 @@ Fixes every geometry defect identified in the ClaudeMachine -> NecroClaw audit:
        - `claw-link.stl` laid flat on its side (perimeter loops wrap both pivot holes!)
        - All other parts rotated/translated so their largest flat base rests on Z=0.
   5. Generates two new printable mounting brackets via exact CSG (`manifold3d`):
-       - `stl/esp32-holder.stl`: snap/M3 bracket for ESP32-WROOM-32 DevKit on 2040 frame.
+       - `stl/esp32-holder.stl`: dual-pattern 72 x 32 mm cradle (24 mm dual-USB-C cutout) for
+         both ESP32-S3-DevKitC-1 N16R8 and classic ESP32-WROOM-32 DevKit on a 2040 frame.
        - `stl/lcd-12864-mount.stl`: 45-degree arcade mount for salvaged Ender 3 12864 LCD.
   6. Validates all 34 STLs are watertight, manifold, seated at Z=0, and single-shell
      (except `deck-pillars.stl`, which intentionally packs 2 pillars flat on Z=0).
@@ -134,35 +135,49 @@ def make_cyl(r: float, h: float, cx: float = 0.0, cy: float = 0.0, z0: float = 0
 
 
 def build_esp32_holder() -> trimesh.Trimesh:
-    """Printable PETG bracket mounting a standard 30/38-pin ESP32-WROOM-32 DevKit onto a 2040 rail.
+    """Printable PETG 2040 bracket fitting BOTH ESP32-S3-DevKitC-1 N16R8 & classic ESP32-WROOM-32.
 
-    - PCB footprint support: 58 x 30 mm outer cradle with open sides for airflow/USB/pins.
-    - Two M5 T-nut mounting ears along -X/+X spaced at 20 mm slot pitch (or vertical pair on 2040).
-    - Four M2.5/M3 corner standoff posts (5 mm tall) with 2.4 mm self-tapping pilot bores.
+    - Expanded 72 x 32 mm inner cradle (78 x 38 mm end-wall span) with open sides for airflow/pins.
+    - Wide 24 mm dual-USB-C cutout on the -X wall clears simultaneous UART + USB-OTG (T.16000M) plugs.
+    - Dual-pattern PCB standoffs (6 mm tall, 2.5 mm self-tapping pilot bores):
+        * ESP32-S3-DevKitC-1 N16R8 pattern: 63.5 x 20.5 mm (sx=+-31.75, sy=+-10.25)
+        * Classic ESP32-WROOM-32 pattern:   51.0 x 23.0 mm (sx=+-25.50, sy=+-11.50)
+    - Four M5 T-nut mounting holes on +Y/-Y ears at 20 mm pitch matching 2040 extrusion slots.
     """
-    base = make_box(64.0, 44.0, 4.0, z0=0.0)
-    # 2040 rail mounting ears on +Y and -Y sides (total span 64 x 68 mm)
-    ear_l = make_box(40.0, 12.0, 4.0, cx=0.0, cy=-28.0, z0=0.0)
-    ear_r = make_box(40.0, 12.0, 4.0, cx=0.0, cy=28.0, z0=0.0)
+    # Main base plate (78 x 44 x 4 mm) + 2040 rail mounting ears on +Y and -Y sides
+    base = make_box(78.0, 44.0, 4.0, z0=0.0)
+    ear_l = make_box(48.0, 12.0, 4.0, cx=0.0, cy=-28.0, z0=0.0)
+    ear_r = make_box(48.0, 12.0, 4.0, cx=0.0, cy=28.0, z0=0.0)
     solid = base + ear_l + ear_r
 
-    # Raised retention rails on X ends so USB & antenna clear cleanly
-    wall_usb = make_box(3.0, 32.0, 8.0, cx=-29.5, cy=0.0, z0=4.0)
-    wall_ant = make_box(3.0, 32.0, 8.0, cx=29.5, cy=0.0, z0=4.0)
-    # Cut USB Micro/Type-C access notch in -X wall
-    usb_cut = make_box(8.0, 14.0, 10.0, cx=-29.5, cy=0.0, z0=6.5)
-    solid = (solid + wall_usb + wall_ant) - usb_cut
+    # Raised retention end walls spaced 72.0 mm apart internally (inner X = [-36, +36])
+    # Width 38.0 mm (Y = [-19, +19]) cleanly frames the 32 mm PCB cradle + side clearance
+    wall_usb = make_box(3.0, 38.0, 8.0, cx=-37.5, cy=0.0, z0=4.0)
+    wall_ant = make_box(3.0, 38.0, 8.0, cx=37.5, cy=0.0, z0=4.0)
+    # Side retention lips leaving 32.0 mm clear cradle width (Y = [-16, +16])
+    lip_l = make_box(78.0, 3.0, 4.0, cx=0.0, cy=-17.5, z0=4.0)
+    lip_r = make_box(78.0, 3.0, 4.0, cx=0.0, cy=17.5, z0=4.0)
+    # Wide 24 mm dual-USB-C cutout on -X wall (clears both UART + USB-OTG plugs on S3-DevKitC-1)
+    usb_cut = make_box(10.0, 24.0, 12.0, cx=-37.5, cy=0.0, z0=5.5)
+    # Antenna relief cutout on +X wall so RF keepout clears PETG cleanly
+    ant_cut = make_box(10.0, 22.0, 8.0, cx=37.5, cy=0.0, z0=6.5)
+    solid = (solid + wall_usb + wall_ant + lip_l + lip_r) - usb_cut - ant_cut
 
-    # 4 corner PCB standoffs (51 x 23 mm hole pattern covers typical DevKit V1 / 38-pin boards)
-    for sx in (-25.5, 25.5):
-        for sy in (-11.5, 11.5):
-            solid = solid + make_cyl(3.2, 6.0, cx=sx, cy=sy, z0=4.0, segs=32)
-            solid = solid - make_cyl(1.25, 11.0, cx=sx, cy=sy, z0=-0.5, segs=24)
+    # Dual-pattern corner PCB standoffs (both patterns non-overlapping inside 72 x 32 mm cradle!)
+    patterns = [
+        (25.5, 11.5),   # Classic ESP32-WROOM-32 DevKit (51.0 x 23.0 mm)
+        (31.75, 10.25), # ESP32-S3-DevKitC-1 N16R8 (63.5 x 20.5 mm)
+    ]
+    for px, py in patterns:
+        for sx in (-px, px):
+            for sy in (-py, py):
+                solid = solid + make_cyl(2.8, 6.0, cx=sx, cy=sy, z0=4.0, segs=32)
+                solid = solid - make_cyl(1.25, 11.0, cx=sx, cy=sy, z0=-0.5, segs=24)
 
-    # Center airflow / wire tie slot
-    solid = solid - make_box(34.0, 10.0, 6.0, cx=0.0, cy=0.0, z0=-1.0)
+    # Center airflow / wire-tie slot (clears all 8 standoffs)
+    solid = solid - make_box(38.0, 10.0, 6.0, cx=0.0, cy=0.0, z0=-1.0)
 
-    # M5 mounting holes on ears (20 mm pitch matches 2040 extrusion slots!)
+    # M5 mounting holes on ears (20 mm pitch matches 2040 extrusion slots)
     for sx in (-10.0, 10.0):
         for sy in (-28.0, 28.0):
             solid = solid - make_cyl(2.75, 6.0, cx=sx, cy=sy, z0=-1.0, segs=32)
@@ -272,7 +287,39 @@ def repair_prize_chute(path: Path) -> trimesh.Trimesh:
     return center_on_bed(outer)
 
 
+def verify_stl(p: Path) -> bool:
+    m = trimesh.load(p, force="mesh")
+    parts = m.split(only_watertight=False)
+    n_shells = len(parts)
+    min_z = float(m.bounds[0, 2])
+    wt = bool(m.is_watertight)
+    tri_zmax = m.vertices[m.faces][:, :, 2].max(axis=1)
+    bed_area = float(m.area_faces[(tri_zmax <= 0.05) & (m.face_normals[:, 2] < -0.95)].sum())
+    ok_shells = (n_shells == 1) or (p.name == "deck-pillars.stl" and n_shells == 2)
+    ok_z = abs(min_z) < 0.01
+    min_bed = 25.0 if p.name == "claw-finger.stl" else 40.0
+    ok = wt and ok_shells and ok_z and bed_area >= min_bed
+    status = "OK" if ok else "FAIL"
+    print(
+        f"  [{status:4s}] {p.name:28s} | shells={n_shells} | wt={str(wt):5s} | "
+        f"minZ={min_z:5.2f} | bed={bed_area:7.1f}mm2 | size={m.extents[0]:5.1f}x{m.extents[1]:5.1f}x{m.extents[2]:5.1f}"
+    )
+    return ok
+
+
 def main() -> int:
+    if "--only-esp32-holder" in sys.argv[1:]:
+        print("=== NecroClaw: Regenerating ONLY stl/esp32-holder.stl ===")
+        esp32_holder = build_esp32_holder()
+        out_path = STL_DIR / "esp32-holder.stl"
+        esp32_holder.export(out_path)
+        print(f"  generated esp32-holder.stl ({len(esp32_holder.faces)} tris, size={esp32_holder.extents.round(1)})")
+        if not verify_stl(out_path):
+            print("\nERROR: esp32-holder.stl failed verification!")
+            return 1
+        print("\nSUCCESS: esp32-holder.stl passed watertight, manifold & Z=0 checks.")
+        return 0
+
     print("=== NecroClaw Deterministic STL Repair & Orientation ===")
 
     # 1. Special geometry repairs

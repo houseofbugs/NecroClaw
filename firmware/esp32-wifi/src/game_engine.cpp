@@ -215,6 +215,7 @@ bool GameEngine::dropActive(const char* raw_user, const char** err_out) {
     // Timed out while parked in chute keepout -> move to safe center first
     link_.sendGoto(123.0f, 150.0f);
   }
+  link_.sendVel(0.0f, 0.0f);
   clearWinLatch();
   release_seen_ = false;
   mode_ = GameMode::DROPPING;
@@ -224,6 +225,91 @@ bool GameEngine::dropActive(const char* raw_user, const char** err_out) {
   emitEvent("drop", active_player_);
   syncHud(true);
   return true;
+}
+
+bool GameEngine::isArcadeTurn() const {
+  return mode_ == GameMode::PLAY && strcmp(active_player_, ARCADE_USER) == 0;
+}
+
+bool GameEngine::enqueueFrontDedup(const char* user) {
+  if (!user || !user[0]) return false;
+  if (active_player_[0] && strcmp(active_player_, user) == 0) return false;
+  for (uint8_t i = 0; i < q_count_; ++i) {
+    if (strcmp(queueUser(i), user) == 0) {
+      return false;  // Already queued (deduped)
+    }
+  }
+  if (q_count_ >= NC_MAX_QUEUE) return false;
+  q_head_ = static_cast<uint8_t>((q_head_ + NC_MAX_QUEUE - 1) % NC_MAX_QUEUE);
+  strncpy(queue_[q_head_], user, NC_MAX_USER_LEN - 1);
+  queue_[q_head_][NC_MAX_USER_LEN - 1] = '\0';
+  q_count_++;
+  emitEvent("queue_join", user);
+  syncHud(true);
+  return true;
+}
+
+void GameEngine::startArcadeTurnImmediate() {
+  // Remove any queued duplicate of arcade_stick before activating
+  leaveQueue(ARCADE_USER);
+  strncpy(active_player_, ARCADE_USER, NC_MAX_USER_LEN - 1);
+  active_player_[NC_MAX_USER_LEN - 1] = '\0';
+  drop_win_armed_ = false;
+  win_latched_sw_ = false;
+  release_seen_ = false;
+  turn_deadline_ms_ = millis() + static_cast<uint32_t>(cfg_.turn_seconds) * 1000UL;
+  mode_ = GameMode::PLAY;
+  link_.sendGoto(180.0f, 165.0f);
+  emitEvent("turn_start", active_player_);
+  syncHud(true);
+}
+
+void GameEngine::handleArcadeTrigger() {
+  // Second pull while walk-up arcade stick is active -> drop claw!
+  if (isArcadeTurn()) {
+    const char* err = nullptr;
+    dropActive(ARCADE_USER, &err);
+    return;
+  }
+
+  // Idle (ATTRACT): trigger immediately starts arcade_stick turn (P:ARCADE + COIN SFX)
+  if (mode_ == GameMode::ATTRACT) {
+    const Stm32Status& st = link_.status();
+    if (!st.online || (st.homed && !st.busy)) {
+      startArcadeTurnImmediate();
+    } else {
+      enqueueFrontDedup(ARCADE_USER);
+    }
+    return;
+  }
+
+  // Active online viewer's turn: apply stick policy (queue_respect vs operator_override)
+  if (mode_ == GameMode::PLAY) {
+    if (cfg_.stick_operator_override) {
+      char displaced[NC_MAX_USER_LEN];
+      strncpy(displaced, active_player_, sizeof(displaced) - 1);
+      displaced[sizeof(displaced) - 1] = '\0';
+      active_player_[0] = '\0';
+      if (displaced[0] && strcmp(displaced, ARCADE_USER) != 0) {
+        enqueueFrontDedup(displaced);
+      }
+      startArcadeTurnImmediate();
+    } else {
+      // queue_respect: queue arcade_stick next in line (deduped)
+      enqueueFrontDedup(ARCADE_USER);
+    }
+    return;
+  }
+
+  // Mid-drop / result banner: queue next in line (deduped) so walk-up starts right after
+  if (mode_ == GameMode::DROPPING || mode_ == GameMode::WATCH_WIN ||
+      mode_ == GameMode::WIN_SHOW || mode_ == GameMode::MISS_SHOW) {
+    enqueueFrontDedup(ARCADE_USER);
+  }
+}
+
+void GameEngine::emitStickTelemetry(const char* event_name) {
+  emitEvent(event_name ? event_name : "usb_stick", active_player_);
 }
 
 void GameEngine::forceHome() {
@@ -307,13 +393,19 @@ void GameEngine::logWinnerCsv(const char* user) {
 
 void GameEngine::emitEvent(const char* event_name, const char* user, const char* extra) {
   if (!broadcast_cb_) return;
-  char json[256];
+  char stick_buf[192] = "";
+  if (stick_json_cb_) {
+    stick_json_cb_(stick_buf, sizeof(stick_buf));
+  }
+  char json[512];
   snprintf(json, sizeof(json),
            "{\"event\":\"%s\",\"mode\":\"%s\",\"player\":\"%s\",\"queue\":%u,"
-           "\"time_left\":%u,\"wins\":%lu,\"plays\":%lu%s}",
+           "\"time_left\":%u,\"wins\":%lu,\"plays\":%lu%s%s}",
            event_name, modeName(), user ? user : "", static_cast<unsigned>(q_count_),
            static_cast<unsigned>(timeLeftSec()), static_cast<unsigned long>(total_wins_),
-           static_cast<unsigned long>(total_plays_), extra ? extra : "");
+           static_cast<unsigned long>(total_plays_),
+           extra ? extra : "",
+           stick_buf);
   broadcast_cb_(json);
 }
 
@@ -327,8 +419,9 @@ void GameEngine::syncHud(bool force) {
   last_hud_sec_ = sec;
   last_hud_sync_ms_ = now;
   const char* display_mode = (mode_ == GameMode::DROPPING || mode_ == GameMode::WATCH_WIN) ? "PLAY" : modeName();
-  const char* display_name = (mode_ == GameMode::WIN_SHOW) ? last_winner_ :
-                             (active_player_[0] ? active_player_ : "READY");
+  const char* raw_name = (mode_ == GameMode::WIN_SHOW) ? last_winner_ :
+                         (active_player_[0] ? active_player_ : "READY");
+  const char* display_name = (strcmp(raw_name, ARCADE_USER) == 0) ? "ARCADE" : raw_name;
   link_.sendHud(display_mode, display_name, q_count_, sec, cfg_.turn_seconds, ip_label_);
 }
 

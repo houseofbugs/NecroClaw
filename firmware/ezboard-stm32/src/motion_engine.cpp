@@ -13,6 +13,15 @@ constexpr uint8_t  TMC_ADDR[4]   = {NC_X_TMC_ADDR, NC_Y_TMC_ADDR, NC_Z_TMC_ADDR,
 constexpr uint32_t ACCEL_SPS[4]  = {16000, 4000, 12000, 12000};
 constexpr uint32_t MIN_SPS[4]    = {600, 300, 600, 400};
 
+// Velocity streaming constants (T.16000M USB joystick -> VEL <vx> <vd>)
+constexpr float    VEL_MAX_MM_S       = 180.0f;
+constexpr float    VEL_ACCEL_MM_S2    = 320.0f;
+constexpr uint32_t VEL_WATCHDOG_MS    = 350UL;
+// At 40 kHz ISR, updating every 200 ticks = 5 ms: 320 mm/s^2 * 80 steps/mm * 0.005 s = 128 sps/tick
+constexpr uint32_t VEL_RAMP_TICKS     = 200UL;
+constexpr int32_t  VEL_RAMP_STEP_SPS  = 128;
+constexpr int32_t  VEL_ACCEL_SPS2     = 25600;
+
 void onTimerIsr() {
   if (g_engine) g_engine->isrStep();
 }
@@ -51,6 +60,9 @@ void MotionEngine::begin() {
 
   tmc_.begin();
   applyDriverConfig();
+
+  vel_max_steps_x_ = mmToSteps(Axis::X, NC_X_MAX_MM);
+  vel_max_steps_z_ = mmToSteps(Axis::Z, NC_D_MAX_MM);
 
   timer_ = new HardwareTimer(TIM3);
   timer_->setOverflow(ISR_HZ, HERTZ_FORMAT);
@@ -106,7 +118,8 @@ float MotionEngine::posZ() const { return stepsToMm(Axis::Z, pos_[2]); }
 float MotionEngine::posE() const { return stepsToMm(Axis::E, pos_[3]); }
 
 bool MotionEngine::isBusy() const {
-  return homing_stage_ != 0 || drop_phase_ != DropPhase::IDLE ||
+  bool vel_active = vel_mode_ && (vel_cur_sps_[0] != 0 || vel_cur_sps_[2] != 0);
+  return homing_stage_ != 0 || drop_phase_ != DropPhase::IDLE || vel_active ||
          moving_[0] || moving_[1] || moving_[2] || moving_[3];
 }
 
@@ -134,6 +147,11 @@ void MotionEngine::setTarget(Axis a, int32_t target_steps, uint32_t max_sps) {
   if (estop_) return;
   digitalWrite(EN_PIN[i], LOW);  // ensure driver enabled
   noInterrupts();
+  if (i == 0 || i == 2) {
+    vel_mode_ = false;
+    vel_target_sps_[i] = 0;
+    vel_cur_sps_[i] = 0;
+  }
   target_[i] = target_steps;
   max_sps_[i] = max_sps;
   if (target_steps != pos_[i]) {
@@ -160,7 +178,77 @@ void MotionEngine::stopAxis(Axis a) {
 }
 
 void MotionEngine::isrStep() {
+  bool ramp_tick = false;
+  if (vel_mode_) {
+    vel_ramp_div_++;
+    if (vel_ramp_div_ >= VEL_RAMP_TICKS) {
+      vel_ramp_div_ = 0;
+      ramp_tick = true;
+    }
+  }
+
   for (uint8_t i = 0; i < 4; ++i) {
+    // Real-time velocity control for X (0) and Z/D (2) with soft-limit braking
+    if (vel_mode_ && (i == 0 || i == 2)) {
+      const int32_t max_steps = (i == 0) ? vel_max_steps_x_ : vel_max_steps_z_;
+      int32_t cur_pos = pos_[i];
+      int32_t cur_v = vel_cur_sps_[i];
+      int32_t tgt_v = vel_target_sps_[i];
+
+      // Enforce soft-limit deceleration envelope inside [0 .. max_steps]
+      if (cur_v > 0 || tgt_v > 0) {
+        int32_t rem = max_steps - cur_pos;
+        int32_t abs_v = cur_v > 0 ? cur_v : 0;
+        int32_t brake = static_cast<int32_t>((static_cast<int64_t>(abs_v) * abs_v) / (2LL * VEL_ACCEL_SPS2)) + 8;
+        if (rem <= brake) {
+          if (tgt_v > 0) tgt_v = 0;
+        }
+      }
+      if (cur_v < 0 || tgt_v < 0) {
+        int32_t rem = cur_pos;
+        int32_t abs_v = cur_v < 0 ? -cur_v : 0;
+        int32_t brake = static_cast<int32_t>((static_cast<int64_t>(abs_v) * abs_v) / (2LL * VEL_ACCEL_SPS2)) + 8;
+        if (rem <= brake) {
+          if (tgt_v < 0) tgt_v = 0;
+        }
+      }
+
+      if (ramp_tick) {
+        if (cur_v < tgt_v) {
+          cur_v += VEL_RAMP_STEP_SPS;
+          if (cur_v > tgt_v) cur_v = tgt_v;
+        } else if (cur_v > tgt_v) {
+          cur_v -= VEL_RAMP_STEP_SPS;
+          if (cur_v < tgt_v) cur_v = tgt_v;
+        }
+        vel_cur_sps_[i] = cur_v;
+      }
+
+      if (cur_v != 0) {
+        bool fwd = (cur_v > 0);
+        if ((fwd && cur_pos >= max_steps) || (!fwd && cur_pos <= 0)) {
+          vel_cur_sps_[i] = 0;
+          acc_[i] = 0;
+          target_[i] = cur_pos;
+          continue;
+        }
+        digitalWrite(DIR_PIN[i], (fwd ^ invert_dir_[i]) ? HIGH : LOW);
+        uint32_t abs_sps = static_cast<uint32_t>(fwd ? cur_v : -cur_v);
+        acc_[i] += abs_sps;
+        if (acc_[i] >= ISR_HZ) {
+          acc_[i] -= ISR_HZ;
+          digitalWrite(STEP_PIN[i], HIGH);
+          delayMicroseconds(2);
+          digitalWrite(STEP_PIN[i], LOW);
+          pos_[i] = cur_pos + (fwd ? 1 : -1);
+          target_[i] = pos_[i];
+        }
+      } else {
+        acc_[i] = 0;
+      }
+      continue;
+    }
+
     if (!moving_[i]) continue;
 
     // Hardware StallGuard early-stop on claw closing (E axis)
@@ -247,6 +335,60 @@ bool MotionEngine::stepXY(float dx_mm, float dd_mm) {
   return moveTo(posX() + dx_mm, posZ() + dd_mm, false);
 }
 
+bool MotionEngine::setVelocity(float vx_mm_s, float vd_mm_s) {
+  if (estop_ || !homed_ || drop_phase_ != DropPhase::IDLE || homing_stage_ != 0) {
+    return false;
+  }
+  if (posY() > 2.0f) {
+    return false;  // NEVER move laterally while claw is lowered!
+  }
+
+  vx_mm_s = constrain(vx_mm_s, -VEL_MAX_MM_S, VEL_MAX_MM_S);
+  vd_mm_s = constrain(vd_mm_s, -VEL_MAX_MM_S, VEL_MAX_MM_S);
+
+  int32_t vx_sps = static_cast<int32_t>(lroundf(vx_mm_s * cfg_.x_steps_per_mm));
+  int32_t vd_sps = static_cast<int32_t>(lroundf(vd_mm_s * cfg_.z_steps_per_mm));
+
+  digitalWrite(EN_PIN[0], LOW);
+  digitalWrite(EN_PIN[2], LOW);
+
+  noInterrupts();
+  moving_[0] = false;
+  moving_[2] = false;
+  target_[0] = pos_[0];
+  target_[2] = pos_[2];
+  vel_max_steps_x_ = mmToSteps(Axis::X, NC_X_MAX_MM);
+  vel_max_steps_z_ = mmToSteps(Axis::Z, NC_D_MAX_MM);
+  vel_target_sps_[0] = vx_sps;
+  vel_target_sps_[2] = vd_sps;
+  if (!vel_mode_) {
+    vel_ramp_div_ = 0;
+    acc_[0] = 0;
+    acc_[2] = 0;
+  }
+  vel_mode_ = true;
+  interrupts();
+
+  vel_watchdog_ms_ = millis() + VEL_WATCHDOG_MS;
+  return true;
+}
+
+void MotionEngine::stopVelocity(bool immediate) {
+  noInterrupts();
+  vel_target_sps_[0] = 0;
+  vel_target_sps_[2] = 0;
+  if (immediate) {
+    vel_cur_sps_[0] = 0;
+    vel_cur_sps_[2] = 0;
+    vel_mode_ = false;
+    acc_[0] = 0;
+    acc_[2] = 0;
+    target_[0] = pos_[0];
+    target_[2] = pos_[2];
+  }
+  interrupts();
+}
+
 bool MotionEngine::moveHoist(float y_mm) {
   if (estop_ || drop_phase_ != DropPhase::IDLE) return false;
   y_mm = constrain(y_mm, 0.0f, NC_Y_MAX_MM);
@@ -268,6 +410,8 @@ bool MotionEngine::startDropCycle() {
   if (posY() > 2.0f) return false;
   if (!canDropAt(posX(), posZ())) return false;
 
+  stopVelocity(true);
+
   // Lower claw to configured drop depth
   setPhase(DropPhase::LOWERING);
   setTarget(Axis::Y, mmToSteps(Axis::Y, constrain(cfg_.drop_depth_mm, 20.0f, NC_Y_MAX_MM)), 1200);
@@ -278,13 +422,16 @@ void MotionEngine::emergencyStop() {
   estop_ = true;
   homing_stage_ = 0;
   claw_stall_armed_ = false;
+  noInterrupts();
+  vel_mode_ = false;
   for (int i = 0; i < 4; ++i) {
-    noInterrupts();
     moving_[i] = false;
     target_[i] = pos_[i];
     cur_sps_[i] = 0;
-    interrupts();
+    vel_target_sps_[i] = 0;
+    vel_cur_sps_[i] = 0;
   }
+  interrupts();
   // IMPORTANT: Keep Y (hoist) enabled so the claw freezes mid-air instead of crashing!
   digitalWrite(EN_PIN[1], LOW);
   setPhase(DropPhase::IDLE);
@@ -300,6 +447,24 @@ void MotionEngine::disarmAll() {
 
 void MotionEngine::tick() {
   if (estop_) return;
+
+  // --- 350 ms hardware deadman watchdog for joystick VEL streaming ---
+  if (vel_mode_) {
+    if (posY() > 2.0f || drop_phase_ != DropPhase::IDLE || homing_stage_ != 0) {
+      stopVelocity(true);
+    } else {
+      if (static_cast<int32_t>(millis() - vel_watchdog_ms_) >= 0) {
+        noInterrupts();
+        vel_target_sps_[0] = 0;
+        vel_target_sps_[2] = 0;
+        interrupts();
+      }
+      if (vel_target_sps_[0] == 0 && vel_target_sps_[2] == 0 &&
+          vel_cur_sps_[0] == 0 && vel_cur_sps_[2] == 0) {
+        vel_mode_ = false;
+      }
+    }
+  }
 
   // --- Homing sequence (Y UP FIRST -> X LEFT -> Z FRONT) ---
   if (homing_stage_ != 0) {
@@ -381,15 +546,19 @@ void MotionEngine::tick() {
         tmc_.setRunCurrent(NC_E_TMC_ADDR, cfg_.grip_ma, 70);
         claw_stalled_ = false;
         claw_stall_armed_ = true;
-        setTarget(Axis::E, mmToSteps(Axis::E, 8.4f), 2200);
+        setTarget(Axis::E, mmToSteps(Axis::E, NC_E_MAX_MM), 2200);
       }
       break;
 
     case DropPhase::GRIPPING:
       if (!moving_[3]) {
         claw_stall_armed_ = false;
-        // Fold claw motor current down slightly to hold prize without cooking plastic
-        uint16_t hold_ma = static_cast<uint16_t>((cfg_.grip_ma * 65UL) / 100UL);
+        // Stage 1 -> Stage 2 hold foldback:
+        //   Normal mode (ARCADE=0): 65% hold current to keep prize secure without cooking plastic
+        //   Two-stage arcade mode (ARCADE=1): keep firmer 75% during initial settle, then step down to 42% on lift/carry
+        uint16_t hold_ma = cfg_.arcade_hold
+            ? static_cast<uint16_t>((cfg_.grip_ma * 75UL) / 100UL)
+            : static_cast<uint16_t>((cfg_.grip_ma * 65UL) / 100UL);
         tmc_.setRunCurrent(NC_E_TMC_ADDR, hold_ma, 80);
         phase_timer_ = millis() + 400;
         setPhase(DropPhase::SETTLING);
@@ -398,6 +567,12 @@ void MotionEngine::tick() {
 
     case DropPhase::SETTLING:
       if (millis() >= phase_timer_) {
+        if (cfg_.arcade_hold) {
+          // Stage 2 arcade hold drop: soften grip current as hoist begins lifting
+          uint16_t arcade_ma = static_cast<uint16_t>((cfg_.grip_ma * 42UL) / 100UL);
+          if (arcade_ma < 180) arcade_ma = 180;
+          tmc_.setRunCurrent(NC_E_TMC_ADDR, arcade_ma, 60);
+        }
         setPhase(DropPhase::LIFTING);
         setTarget(Axis::Y, 0, 1200);
       }

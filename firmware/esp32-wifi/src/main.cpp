@@ -21,6 +21,7 @@
 #include "config.h"
 #include "game_engine.h"
 #include "stm32_link.h"
+#include "usb_joystick.h"
 #include "web_ui.h"
 
 namespace {
@@ -28,8 +29,13 @@ Preferences g_prefs;
 AppConfig g_cfg;
 Stm32Link g_link;
 GameEngine g_game(g_link, g_cfg);
+UsbJoystick g_stick;
 WebServer g_http(NC_HTTP_PORT);
 WebSocketsServer g_ws(NC_WS_PORT);
+
+bool g_vel_streaming = false;
+uint32_t g_last_vel_tx_ms = 0;
+uint32_t g_last_stick_ws_ms = 0;
 
 // ISR-shared win-switch latch (zero heap, zero float, zero Serial inside ISR!)
 portMUX_TYPE g_win_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -83,9 +89,11 @@ void loadConfig() {
   g_cfg.require_auth = g_prefs.getBool("reqauth", true);
   g_cfg.turn_seconds = static_cast<uint8_t>(g_prefs.getUChar("turnsec", NC_DEFAULT_TURN_SEC));
   g_cfg.step_mm = g_prefs.getFloat("stepmm", 20.0f);
-  g_cfg.drop_mm = g_prefs.getFloat("dropmm", 180.0f);
+  g_cfg.drop_mm = g_prefs.getFloat("dropmm", NC_DEFAULT_DROP_MM);
   g_cfg.grip_ma = g_prefs.getUShort("gripma", 450);
   g_cfg.buzzer_muted = g_prefs.getBool("muted", false);
+  g_cfg.arcade_hold = g_prefs.getBool("arcade", false);
+  g_cfg.stick_operator_override = g_prefs.getBool("stickpol", false);
   g_cfg.use_backup_pc0_win = g_prefs.getBool("pc0win", false);
   g_prefs.end();
 
@@ -123,8 +131,24 @@ void saveTuning() {
   g_prefs.putFloat("dropmm", g_cfg.drop_mm);
   g_prefs.putUShort("gripma", g_cfg.grip_ma);
   g_prefs.putBool("muted", g_cfg.buzzer_muted);
+  g_prefs.putBool("arcade", g_cfg.arcade_hold);
+  g_prefs.putBool("stickpol", g_cfg.stick_operator_override);
   g_prefs.putBool("pc0win", g_cfg.use_backup_pc0_win);
   g_prefs.end();
+}
+
+void formatUsbStickField(char* out, size_t out_len) {
+  JoystickSnapshot snap;
+  g_stick.snapshot(snap);
+  snprintf(out, out_len,
+           ",\"usb_stick\":{\"connected\":%s,\"name\":\"%s\","
+           "\"x\":%.2f,\"y\":%.2f,\"speed_pct\":%u,\"trigger\":%s,\"policy\":\"%s\"}",
+           snap.connected ? "true" : "false",
+           snap.name,
+           snap.x, snap.y,
+           static_cast<unsigned>(snap.speed_pct),
+           snap.trigger ? "true" : "false",
+           g_cfg.stickPolicyName());
 }
 
 void addCors() {
@@ -178,6 +202,21 @@ bool jsonGetFloat(const char* body, const char* key, float& out) {
   if (!p) return false;
   out = strtof(p + 1, nullptr);
   return true;
+}
+
+bool jsonGetBool(const char* body, const char* key, bool& out) {
+  char pat[40];
+  snprintf(pat, sizeof(pat), "\"%s\"", key);
+  const char* p = strstr(body, pat);
+  if (!p) return false;
+  p = strchr(p + strlen(pat), ':');
+  if (!p) return false;
+  p++;
+  while (*p == ' ' || *p == '\t') p++;
+  if (strncmp(p, "true", 4) == 0) { out = true; return true; }
+  if (strncmp(p, "false", 5) == 0) { out = false; return true; }
+  if (*p == '0' || *p == '1') { out = (*p == '1'); return true; }
+  return false;
 }
 
 void onWsBroadcast(const char* json) {
@@ -273,7 +312,10 @@ void registerRoutes() {
     }
     snprintf(qbuf + qpos, sizeof(qbuf) - qpos, "]");
 
-    char out[1024];
+    char stick_json[192];
+    formatUsbStickField(stick_json, sizeof(stick_json));
+
+    char out[1280];
     snprintf(out, sizeof(out),
              "{\"ok\":true,\"name\":\"NecroClaw\",\"brand\":\"TH3D Studio\","
              "\"mode\":\"%s\",\"player\":\"%s\",\"time_left\":%u,\"turn_seconds\":%u,"
@@ -281,7 +323,8 @@ void registerRoutes() {
              "\"stm32_online\":%s,\"x\":%.2f,\"d\":%.2f,\"y\":%.2f,\"e\":%.2f,"
              "\"homed\":%s,\"busy\":%s,\"can_drop\":%s,\"phase\":\"%s\","
              "\"stop_x\":%s,\"stop_y\":%s,\"stop_z\":%s,"
-             "\"grip_ma\":%u,\"drop_mm\":%.1f,\"step_mm\":%.1f,\"muted\":%s}",
+             "\"grip_ma\":%u,\"drop_mm\":%.1f,\"step_mm\":%.1f,\"muted\":%s,"
+             "\"arcade_hold\":%s,\"stick_policy\":\"%s\"%s}",
              g_game.modeName(), g_game.activePlayer(),
              static_cast<unsigned>(g_game.timeLeftSec()),
              static_cast<unsigned>(g_cfg.turn_seconds),
@@ -298,7 +341,10 @@ void registerRoutes() {
              st.stop_z ? "true" : "false",
              static_cast<unsigned>(g_cfg.grip_ma),
              g_cfg.drop_mm, g_cfg.step_mm,
-             g_cfg.buzzer_muted ? "true" : "false");
+             g_cfg.buzzer_muted ? "true" : "false",
+             g_cfg.arcade_hold ? "true" : "false",
+             g_cfg.stickPolicyName(),
+             stick_json);
     g_http.send(200, "application/json", out);
   });
 
@@ -384,13 +430,23 @@ void registerRoutes() {
     addCors();
     String body = g_http.arg("plain");
     float v = 0;
-    if (jsonGetFloat(body.c_str(), "drop_mm", v)) g_cfg.drop_mm = constrain(v, 20.0f, 195.0f);
+    bool b = false;
+    char pol[24] = "";
+    if (jsonGetFloat(body.c_str(), "drop_mm", v)) g_cfg.drop_mm = constrain(v, 20.0f, NC_Y_MAX_MM);
     if (jsonGetFloat(body.c_str(), "grip_ma", v)) g_cfg.grip_ma = static_cast<uint16_t>(constrain(v, 250.0f, 950.0f));
     if (jsonGetFloat(body.c_str(), "step_mm", v)) g_cfg.step_mm = constrain(v, 5.0f, 60.0f);
     if (jsonGetFloat(body.c_str(), "turn_seconds", v)) g_cfg.turn_seconds = static_cast<uint8_t>(constrain(v, 15.0f, 120.0f));
-    if (jsonGetFloat(body.c_str(), "muted", v)) g_cfg.buzzer_muted = v > 0.5f;
+    if (jsonGetBool(body.c_str(), "muted", b)) g_cfg.buzzer_muted = b;
+    if (jsonGetBool(body.c_str(), "arcade_hold", b)) g_cfg.arcade_hold = b;
+    else if (jsonGetBool(body.c_str(), "arcade", b)) g_cfg.arcade_hold = b;
+    if (jsonGetString(body.c_str(), "stick_policy", pol, sizeof(pol)) ||
+        jsonGetString(body.c_str(), "policy", pol, sizeof(pol))) {
+      if (strcasecmp(pol, "operator_override") == 0) g_cfg.stick_operator_override = true;
+      else if (strcasecmp(pol, "queue_respect") == 0) g_cfg.stick_operator_override = false;
+    }
     saveTuning();
-    g_link.sendConfig(g_cfg.drop_mm, g_cfg.grip_ma, g_cfg.step_mm, g_cfg.buzzer_muted);
+    g_link.sendConfig(g_cfg.drop_mm, g_cfg.grip_ma, g_cfg.step_mm, g_cfg.buzzer_muted, g_cfg.arcade_hold);
+    g_game.emitStickTelemetry("config");
     g_http.send(200, "application/json", "{\"ok\":true}");
   });
 
@@ -436,16 +492,19 @@ void setup() {
   LittleFS.begin(true);
   loadConfig();
 
-  Serial.println("\n=== NECROCLAW ESP32-WROOM-32 by TH3D Studio ===");
+  Serial.printf("\n=== NECROCLAW %s by TH3D Studio ===\n", NC_BOARD_LABEL);
   Serial.printf("API Key: %s\n", g_cfg.api_key);
 
   g_link.setPhaseCallback(onStm32Phase);
   g_link.setBackupWinCallback(onStm32BackupWin);
   g_link.begin();
-  g_link.sendConfig(g_cfg.drop_mm, g_cfg.grip_ma, g_cfg.step_mm, g_cfg.buzzer_muted);
+  g_link.sendConfig(g_cfg.drop_mm, g_cfg.grip_ma, g_cfg.step_mm, g_cfg.buzzer_muted, g_cfg.arcade_hold);
 
   g_game.setBroadcastCallback(onWsBroadcast);
+  g_game.setStickJsonCallback(formatUsbStickField);
   g_game.begin();
+
+  g_stick.begin();
 
   WiFi.setHostname(NC_MDNS_HOST);
   if (g_cfg.wifi_ssid[0]) {
@@ -471,6 +530,65 @@ void loop() {
   portEXIT_CRITICAL(&g_win_mux);
   if (win_hit) {
     g_game.notifyHardwareWinLatch();
+  }
+
+  // Poll USB-OTG flight stick (T.16000M / Generic HID)
+  JoystickSnapshot stick_snap;
+  JoystickEvents stick_ev;
+  g_stick.poll(stick_snap, stick_ev);
+
+  if (stick_ev.connect_changed) {
+    if (!stick_snap.connected && g_vel_streaming) {
+      g_link.sendVel(0.0f, 0.0f);
+      g_vel_streaming = false;
+    }
+    g_game.emitStickTelemetry(stick_snap.connected ? "usb_stick_connect" : "usb_stick_disconnect");
+  }
+  if (stick_ev.trigger_pressed) {
+    g_game.handleArcadeTrigger();
+  }
+  if (stick_ev.home_pressed) {
+    if (g_game.mode() != GameMode::DROPPING && g_game.mode() != GameMode::WATCH_WIN) {
+      if (g_vel_streaming) {
+        g_link.sendVel(0.0f, 0.0f);
+        g_vel_streaming = false;
+      }
+      g_game.forceHome();
+    }
+  }
+  if (stick_ev.mute_pressed) {
+    g_cfg.buzzer_muted = !g_cfg.buzzer_muted;
+    saveTuning();
+    g_link.sendConfig(g_cfg.drop_mm, g_cfg.grip_ma, g_cfg.step_mm, g_cfg.buzzer_muted, g_cfg.arcade_hold);
+    g_game.emitStickTelemetry("mute_toggle");
+  }
+
+  // Stream VEL <vx> <vd> at 50 Hz while arcade stick is active & deflected; immediate VEL 0 0 on center/end
+  uint32_t now_ms = millis();
+  if (stick_snap.connected && g_game.isArcadeTurn()) {
+    float max_vel = NC_VEL_MAX_MM_S * (static_cast<float>(stick_snap.speed_pct) / 100.0f);
+    if (stick_snap.sniper) max_vel *= 0.5f;  // Btn 2 thumb center: 50% precision sniper speed
+    float vx = stick_snap.x * max_vel;
+    float vd = stick_snap.y * max_vel;
+    bool deflected = (fabsf(vx) > 0.5f) || (fabsf(vd) > 0.5f);
+    if (deflected) {
+      if (!g_vel_streaming || (now_ms - g_last_vel_tx_ms >= NC_STICK_VEL_INTERVAL_MS)) {
+        g_last_vel_tx_ms = now_ms;
+        g_link.sendVel(vx, vd);
+        g_vel_streaming = true;
+      }
+      if (now_ms - g_last_stick_ws_ms >= 100UL) {
+        g_last_stick_ws_ms = now_ms;
+        g_game.emitStickTelemetry("usb_stick");
+      }
+    } else if (g_vel_streaming) {
+      g_link.sendVel(0.0f, 0.0f);
+      g_vel_streaming = false;
+      g_game.emitStickTelemetry("usb_stick");
+    }
+  } else if (g_vel_streaming) {
+    g_link.sendVel(0.0f, 0.0f);
+    g_vel_streaming = false;
   }
 
   g_link.tick();

@@ -187,12 +187,12 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       return;
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.0));
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = 1.02;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
 
@@ -275,11 +275,11 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     pbr.setEnvironmentPreset(initialEnvParam);
     pbr.setCutaway(initialCutaway);
 
-    // --- Studio Key / Rim / Fill Lighting ---
-    const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.2);
+    // --- Bright Natural 4800K DSLR Workshop Lighting Balance ---
+    const keyLight = new THREE.DirectionalLight(0xfff4e6, 2.65);
     keyLight.position.set(5.8, 10.2, 6.2);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.mapSize.set(4096, 4096);
     keyLight.shadow.camera.near = 2;
     keyLight.shadow.camera.far = 26;
     const sh = 5.4;
@@ -287,10 +287,15 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     keyLight.shadow.camera.right = sh;
     keyLight.shadow.camera.top = sh + 2.0;
     keyLight.shadow.camera.bottom = -sh + 1.0;
-    keyLight.shadow.bias = -0.0004;
+    keyLight.shadow.bias = -0.00025;
+    keyLight.shadow.normalBias = 0.015;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x52e6c8, 0.95);
+    // Soft cool-white overhead workshop bounce + warm bench fill
+    const bounceLight = new THREE.HemisphereLight(0xf0f5ff, 0x8a7d6c, 0.72);
+    scene.add(bounceLight);
+
+    const rimLight = new THREE.DirectionalLight(0x82e6d4, 0.65);
     rimLight.position.set(-6.0, 5.8, -5.2);
     scene.add(rimLight);
 
@@ -491,7 +496,13 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       metalness: 0.05,
       roughness: 0.62,
     });
-    const bezelSilverMat = pbr.materials.aluRaw;
+    // Soft satin-silver stamped LCD bezel material to eliminate specular glare/bloom in cam=3
+    const bezelSilverMat = new THREE.MeshStandardMaterial({
+      color: 0xc2c8ce,
+      metalness: 0.74,
+      roughness: 0.38,
+      envMapIntensity: 0.68,
+    });
     const brassStandoffMat = pbr.materials.brass;
     const buzzerBlackMat = new THREE.MeshStandardMaterial({ color: 0x14161a, metalness: 0.12, roughness: 0.45 });
 
@@ -633,10 +644,10 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     const lcdScreenMat = new THREE.MeshStandardMaterial({
       color: 0x0d150c,
       emissive: 0xffffff,
-      emissiveIntensity: 0.78,
-      roughness: 0.36,
-      metalness: 0.02,
-      envMapIntensity: 0.22,
+      emissiveIntensity: 0.86,
+      roughness: 0.44,
+      metalness: 0.01,
+      envMapIntensity: 0.12,
     });
     const lcdScreen = new THREE.Mesh(new THREE.PlaneGeometry(70, 40), lcdScreenMat);
     lcdScreen.rotation.x = Math.PI / 2;
@@ -899,6 +910,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
         onRenderStatus({
           mode: rtx.getMode(),
           samples: rtx.getSamples(),
+          maxSamples: rtx.getMaxSamples(),
           gpuName: rtx.getGpuName(),
           fps: currentFps,
           autoPt: rtx.isAutoPt(),
@@ -1188,8 +1200,10 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       const curD = dBase + (latestState?.d ?? 121);
       const curYoke = yokeHomeZ - (latestState?.claw_y ?? latestState?.y ?? 0);
 
-      // Heroic 3/4 Claw framing: T8x2 leadscrew, plum coupler, twin hoist belts (+slack bow) & pile contact
-      const clawPos = new THREE.Vector3(...cadToThree(curX + 5, curD, curYoke - 76));
+      // Heroic 3/4 Claw macro framing: unobstructed through front glass window even at X=216!
+      // Clamping cam2X keeps the front-right 2040 upright cleanly outside the left/right edges.
+      const clawPos = new THREE.Vector3(...cadToThree(curX, curD, curYoke - 78));
+      const cam2X = Math.max(-0.85, Math.min(0.85, clawPos.x * 0.55 + 0.45));
       const lcdPos = new THREE.Vector3(...cadToThree(lcdAnchor[0], lcdAnchor[1], lcdAnchor[2]));
       // Macro gantry gear view tracks live carriage spool/outrigger/pulleys/V-wheels!
       const gearTarget = new THREE.Vector3(...cadToThree(curX - 6, curD + 16, 560));
@@ -1201,7 +1215,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       const presets = {
         "0": { pos: [5.65, 5.40, 11.5], target: [-0.60, 2.60, 0.10] },
         "1": { pos: [5.65, 5.40, 11.5], target: [-0.60, 2.60, 0.10] },
-        "2": { pos: [clawPos.x + 1.95, clawPos.y + 0.38, clawPos.z + 3.05], target: [clawPos.x, clawPos.y, clawPos.z] },
+        "2": { pos: [cam2X, clawPos.y + 0.36, clawPos.z + 2.75], target: [clawPos.x, clawPos.y, clawPos.z] },
         "3": { pos: [lcdPos.x + 0.30, lcdPos.y + 0.92, lcdPos.z + 1.55], target: [lcdPos.x, lcdPos.y, lcdPos.z] },
         "4": { pos: [0.0, 9.8, 0.75], target: [-0.50, 0.8, 0.0] },
         "5": { pos: [-1.7, 1.35, 3.8], target: [-0.45, 0.36, -0.35] },

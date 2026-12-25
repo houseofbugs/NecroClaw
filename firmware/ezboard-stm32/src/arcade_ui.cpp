@@ -87,8 +87,10 @@ void ArcadeUI::begin() {
 
 void ArcadeUI::setMode(HudMode m, uint32_t hold_ms) {
   if (hud_.mode == HudMode::MENU && m != HudMode::FAULT) return;
+  bool changed = (hud_.mode != m);
   hud_.mode = m;
   mode_until_ = hold_ms > 0 ? millis() + hold_ms : 0;
+  if (!changed) return;
   if (m == HudMode::WIN) playSfx(SfxType::WIN);
   else if (m == HudMode::MISS) playSfx(SfxType::MISS);
   else if (m == HudMode::PLAY) playSfx(SfxType::COIN);
@@ -268,7 +270,7 @@ void ArcadeUI::drawPlay(uint32_t now) {
   g_lcd.setDrawColor(0);
   g_lcd.setFont(u8g2_font_6x10_tr);
   char hdr[28];
-  snprintf(hdr, sizeof(hdr), "P: %.13s", hud_.player);
+  snprintf(hdr, sizeof(hdr), "P:%.14s", hud_.player);
   g_lcd.drawStr(3, 10, hdr);
   snprintf(hdr, sizeof(hdr), "%2us", hud_.time_left);
   g_lcd.drawStr(106, 10, hdr);

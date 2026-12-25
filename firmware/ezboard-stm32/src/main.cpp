@@ -7,9 +7,9 @@
  *   - EXP1 header (ST7920 12864 LCD + encoder + piezo beeper)
  *
  * Line Protocol (Header N & USB):
- *   PING | STATUS | HOME | GOTO X D | STEP DX DD | DROP | ESTOP | DISARM
+ *   PING | STATUS | HOME | GOTO X D | STEP DX DD | VEL VX VD | DROP | ESTOP | DISARM
  *   CLAW OPEN|CLOSE | HOIST Y
- *   CFG DROP=<mm> GRIP=<ma> STEP=<mm> SG=<0..255> MUTE=<0|1> RGB=<0|1>
+ *   CFG DROP=<mm> GRIP=<ma> STEP=<mm> SG=<0..255> MUTE=<0|1> RGB=<0|1> ARCADE=<0|1>
  *   HUD MODE=<ATTRACT|PLAY|WIN|MISS|FAULT> PLAYER=<name> Q=<n> T=<sec> TOTAL=<sec> IP=<ip>
  */
 #include <Arduino.h>
@@ -43,11 +43,11 @@ void onDropPhase(DropPhase phase) {
 }
 
 void sendStatus(Stream& out) {
-  char buf[192];
+  char buf[224];
   snprintf(
       buf, sizeof(buf),
       "STATUS X=%.2f D=%.2f Y=%.2f E=%.2f HOMED=%d BUSY=%d PHASE=%s "
-      "CANDROP=%d STOPX=%d STOPY=%d STOPZ=%d FIL=%d GRIP=%u DROP=%.1f MUTE=%d",
+      "CANDROP=%d STOPX=%d STOPY=%d STOPZ=%d FIL=%d GRIP=%u DROP=%.1f MUTE=%d ARCADE=%d",
       g_motion.posX(), g_motion.posZ(), g_motion.posY(), g_motion.posE(),
       g_motion.isHomed() ? 1 : 0,
       g_motion.isBusy() ? 1 : 0,
@@ -59,7 +59,8 @@ void sendStatus(Stream& out) {
       g_motion.readBackupWinSwitch() ? 1 : 0,
       g_motion.config().grip_ma,
       g_motion.config().drop_depth_mm,
-      g_motion.config().buzzer_muted ? 1 : 0);
+      g_motion.config().buzzer_muted ? 1 : 0,
+      g_motion.config().arcade_hold ? 1 : 0);
   sendLine(out, buf);
 }
 
@@ -113,6 +114,13 @@ void handleCommand(char* line, Stream& out, bool from_esp) {
     } else {
       sendLine(out, "ERR STEP_BLOCKED");
     }
+  } else if (strncasecmp(line, "VEL ", 4) == 0) {
+    float vx = 0, vd = 0;
+    if (sscanf(line + 4, "%f %f", &vx, &vd) == 2 && g_motion.setVelocity(vx, vd)) {
+      sendLine(out, "OK VEL");
+    } else {
+      sendLine(out, "ERR VEL_BLOCKED");
+    }
   } else if (strcasecmp(line, "DROP") == 0) {
     if (g_motion.startDropCycle()) {
       sendLine(out, "OK DROP");
@@ -126,7 +134,7 @@ void handleCommand(char* line, Stream& out, bool from_esp) {
     g_motion.moveClaw(0.0f, false);
     sendLine(out, "OK CLAW_OPEN");
   } else if (strcasecmp(line, "CLAW CLOSE") == 0) {
-    g_motion.moveClaw(8.4f, true);
+    g_motion.moveClaw(NC_E_MAX_MM, true);
     sendLine(out, "OK CLAW_CLOSE");
   } else if (strcasecmp(line, "ESTOP") == 0 || strcasecmp(line, "M112") == 0) {
     g_motion.emergencyStop();
@@ -143,8 +151,9 @@ void handleCommand(char* line, Stream& out, bool from_esp) {
     parseKv(line + 4, "GRIP", v, sizeof(v)); if (v[0]) c.grip_ma = static_cast<uint16_t>(constrain(atoi(v), 250, 950));
     parseKv(line + 4, "STEP", v, sizeof(v)); if (v[0]) c.step_mm = constrain(strtof(v, nullptr), 5.0f, 60.0f);
     parseKv(line + 4, "SG", v, sizeof(v));   if (v[0]) c.claw_sgthrs = static_cast<uint16_t>(constrain(atoi(v), 10, 255));
-    parseKv(line + 4, "MUTE", v, sizeof(v)); if (v[0]) c.buzzer_muted = atoi(v) != 0;
-    parseKv(line + 4, "RGB", v, sizeof(v));  if (v[0]) c.rgb_enabled = atoi(v) != 0;
+    parseKv(line + 4, "MUTE", v, sizeof(v));   if (v[0]) c.buzzer_muted = atoi(v) != 0;
+    parseKv(line + 4, "RGB", v, sizeof(v));    if (v[0]) c.rgb_enabled = atoi(v) != 0;
+    parseKv(line + 4, "ARCADE", v, sizeof(v)); if (v[0]) c.arcade_hold = atoi(v) != 0;
     g_motion.applyDriverConfig();
     sendLine(out, "OK CFG");
   } else if (strncasecmp(line, "HUD ", 4) == 0) {

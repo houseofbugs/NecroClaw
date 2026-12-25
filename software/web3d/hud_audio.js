@@ -128,6 +128,15 @@ export function createHudAudio({
   let gpTimerId = null;
   let gpLastMs = 0;
   let gpSentZero = true;
+  let isDesktopFullscreen = false;
+  const fallbackStick = {
+    connected: false,
+    name: "",
+    speedPct: 100,
+    sniper: false,
+    active: false,
+    trigger: false,
+  };
 
   function paintPlaceholderLcd() {
     if (!hudCtx || !imgData) return;
@@ -212,7 +221,7 @@ export function createHudAudio({
         : (spp === 0 && info.isCompiling ? "COMPILING…" : `${spp} SPP`);
       setText("rtx-spp-label", label);
       if (fill) {
-        const cap = Math.max(1, info.maxSamples || 128);
+        const cap = Math.max(1, info.maxSamples || 256);
         const pct = Math.min(100, Math.max(4, (spp / cap) * 100));
         fill.style.width = `${pct}%`;
       }
@@ -330,25 +339,51 @@ export function createHudAudio({
 
     if (st.vkb) {
       latestVkbNative = Boolean(st.vkb.native);
-      latestVkbActive = Boolean(st.vkb.active);
+      latestVkbActive = Boolean(st.vkb.active) || fallbackStick.active;
       latestVkbEnabled = st.vkb.enabled !== false;
       const vkbBtn = document.getElementById("btn-vkb");
       if (vkbBtn) {
         const devs = Array.isArray(st.vkb.devices) ? st.vkb.devices : [];
-        let label = "🕹️ VKB: NONE";
+        const nativeConn = Boolean(st.vkb.connected) && devs.length > 0;
+        const fbConn = !nativeConn && fallbackStick.connected;
+        const anyConn = nativeConn || fbConn;
+        const anyActive = nativeConn ? Boolean(st.vkb.active) : fallbackStick.active;
+        const anyTrig = nativeConn ? Boolean(st.vkb.trigger) : fallbackStick.trigger;
+        const anySniper = nativeConn ? Boolean(st.vkb.sniper) : fallbackStick.sniper;
+        const speedPctRaw = nativeConn
+          ? (typeof st.vkb.speed_pct === "number" ? st.vkb.speed_pct : 100)
+          : fallbackStick.speedPct;
+        const speedPct = Math.max(10, Math.min(100, Math.round(speedPctRaw)));
+
+        let label = "🕹️ STICK: NONE";
         if (!latestVkbEnabled) {
-          label = "🕹️ VKB: PAUSED";
-        } else if (devs.length >= 2 && devs.some((d) => d.includes("EVO L")) && devs.some((d) => d.includes("EVO R"))) {
-          label = "🕹️ VKB EVO L+R";
-        } else if (devs.length > 0) {
-          label = `🕹️ ${devs[0]}`;
+          label = "🕹️ STICK: PAUSED";
+        } else if (nativeConn) {
+          const hasEvoL = devs.some((d) => d.includes("EVO L"));
+          const hasEvoR = devs.some((d) => d.includes("EVO R"));
+          const hasT16k = devs.some((d) => /T\.?16000|Thrustmaster/i.test(d));
+          if (hasEvoL && hasEvoR && hasT16k) {
+            label = "🕹️ VKB+T.16000M";
+          } else if (hasEvoL && hasEvoR) {
+            label = "🕹️ VKB EVO L+R";
+          } else if (devs.length >= 2) {
+            label = `🕹️ ${devs[0]}+${devs.length - 1}`;
+          } else {
+            label = `🕹️ ${devs[0]}`;
+          }
+          label += ` · ${speedPct}%`;
+        } else if (fbConn) {
+          label = `🕹️ ${fallbackStick.name} · ${speedPct}%`;
         }
-        if (st.vkb.trigger && latestVkbEnabled) {
-          label += " • TRIG";
+
+        if (latestVkbEnabled && anyConn) {
+          if (anySniper) label += " · SNP";
+          if (anyTrig) label += " • TRIG";
         }
+
         vkbBtn.textContent = label;
-        vkbBtn.classList.toggle("active-green", latestVkbEnabled && st.vkb.connected && (st.vkb.active || st.vkb.trigger));
-        vkbBtn.classList.toggle("active-cyan", latestVkbEnabled && st.vkb.connected && !st.vkb.active && !st.vkb.trigger);
+        vkbBtn.classList.toggle("active-green", latestVkbEnabled && anyConn && (anyActive || anyTrig));
+        vkbBtn.classList.toggle("active-cyan", latestVkbEnabled && anyConn && !anyActive && !anyTrig);
       }
     }
 
@@ -515,7 +550,49 @@ export function createHudAudio({
     on("lcd-theme-btn", () => toggleTheme());
     on("mute-btn", () => setMute(!audio.muted));
 
-    // RTX & VKB controls
+    // RTX, VKB/T.16000M & Native Fullscreen controls
+    const syncFullscreenUi = (active) => {
+      isDesktopFullscreen = Boolean(active);
+      const fsBtn = document.getElementById("btn-fullscreen");
+      if (fsBtn) {
+        fsBtn.classList.toggle("active-cyan", isDesktopFullscreen);
+        fsBtn.textContent = isDesktopFullscreen ? "⛶ EXIT (F11)" : "⛶ F11";
+      }
+    };
+
+    const toggleFullscreen = () => {
+      if (window.chrome?.webview?.postMessage) {
+        try {
+          window.chrome.webview.postMessage({ type: "toggleFullscreen" });
+          return;
+        } catch {
+          // fall through to browser fullscreen API
+        }
+      }
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      } else {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      }
+    };
+
+    if (window.chrome?.webview?.addEventListener) {
+      window.chrome.webview.addEventListener("message", (evt) => {
+        const msg = evt?.data;
+        if (msg && msg.type === "fullscreenState") {
+          syncFullscreenUi(Boolean(msg.fullscreen));
+        }
+      });
+      try {
+        window.chrome.webview.postMessage({ type: "queryFullscreen" });
+      } catch {
+        // ignore
+      }
+    }
+    document.addEventListener("fullscreenchange", () => {
+      syncFullscreenUi(Boolean(document.fullscreenElement));
+    });
+
     on("btn-rtx", () => { if (onToggleRtx) onToggleRtx(); });
     on("btn-raytrace", () => { if (onToggleRayTrace) onToggleRayTrace(); });
     on("btn-autopt", () => { if (onToggleAutoPt) onToggleAutoPt(); });
@@ -523,6 +600,7 @@ export function createHudAudio({
     on("btn-glass", () => { if (onToggleGlass) onToggleGlass(); });
     on("btn-vkb", () => simInput("vkb_toggle"));
     on("btn-snap", () => { if (onSnap) onSnap(); });
+    on("btn-fullscreen", () => toggleFullscreen());
 
     window.addEventListener("gamepadconnected", () => {
       audio.unlock();
@@ -582,6 +660,11 @@ export function createHudAudio({
 
     window.addEventListener("keydown", (e) => {
       if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+      if (e.key === "F11" || (e.altKey && e.key === "Enter")) {
+        e.preventDefault();
+        if (!e.repeat) toggleFullscreen();
+        return;
+      }
       const k = e.key.toLowerCase();
       const dir = keyToDir(k);
       if (dir) {
@@ -611,19 +694,39 @@ export function createHudAudio({
     window.addEventListener("blur", clearHeldDirs);
   }
 
-  // Lightweight Web Gamepad fallback (ONLY active when native Windows winmm VKB poller is off)
+  // Lightweight Web Gamepad fallback (ONLY active when native Windows winmm poller is off)
+  // Supports Thrustmaster T.16000M (VID 044f) & VKB (VID 231d), strictly ignoring 3Dconnexion (beef).
   function shapeFallbackAxis(v) {
     const dz = 0.06;
     const av = Math.abs(v || 0);
     if (av <= dz) return 0;
-    const mag = Math.pow((av - dz) / (1 - dz), 1.45);
+    const mag = Math.pow((av - dz) / (1 - dz), 1.25);
     return v > 0 ? mag : -mag;
+  }
+
+  function classifyGamepad(idRaw) {
+    const id = String(idRaw || "").toLowerCase();
+    // Strictly exclude 3Dconnexion / SpaceMouse / KMJ virtual joystick (VID 0xBEEF / 0x256F)
+    if (/beef|256f|spacemouse|3dconnexion|kmj/.test(id)) return null;
+    if (/044f|b10a|thrustmaster|t\.?16000/.test(id)) {
+      return { priority: 2, label: "T.16000M FCS", hasThrottle: true };
+    }
+    if (/231d|vkb|gladiator|gunfighter/.test(id)) {
+      let label = "VKB Stick";
+      if (/0201|evo\s*l|left/.test(id)) label = "VKB EVO L";
+      else if (/0200|evo\s*r|right/.test(id)) label = "VKB EVO R";
+      return { priority: 2, label, hasThrottle: true };
+    }
+    return { priority: 1, label: "Flight Stick", hasThrottle: false };
   }
 
   function pollGamepadFallback() {
     if (!polling) return;
     if (latestVkbNative || !latestVkbEnabled || document.hidden || !navigator.getGamepads) {
       gpTriggerPrev = false;
+      fallbackStick.connected = false;
+      fallbackStick.active = false;
+      fallbackStick.trigger = false;
       return;
     }
     const now = performance.now();
@@ -633,33 +736,62 @@ export function createHudAudio({
     const matched = [];
     for (const gp of pads) {
       if (!gp || !gp.connected) continue;
-      const id = String(gp.id || "").toLowerCase();
-      // Strictly exclude 3Dconnexion / SpaceMouse / KMJ virtual joystick
-      if (/beef|256f|spacemouse|3dconnexion|kmj/.test(id)) continue;
-      if (/231d|vkb|gladiator|gunfighter/.test(id)) matched.unshift(gp);
-      else matched.push(gp);
+      const info = classifyGamepad(gp.id);
+      if (!info) continue;
+      if (info.priority >= 2) matched.unshift({ gp, info });
+      else matched.push({ gp, info });
     }
     if (!matched.length) {
       gpTriggerPrev = false;
+      fallbackStick.connected = false;
+      fallbackStick.active = false;
+      fallbackStick.trigger = false;
       return;
     }
     let ax = 0;
     let ay = 0;
     let trig = false;
-    for (const gp of matched) {
+    let sniper = false;
+    let speedTrim = 1.0;
+    let foundThrottle = false;
+
+    for (const { gp, info } of matched) {
       ax += shapeFallbackAxis(gp.axes?.[0] ?? 0);
       ay += shapeFallbackAxis(gp.axes?.[1] ?? 0);
       if (gp.buttons?.[0]?.pressed) trig = true;
+      if (gp.buttons?.[1]?.pressed) sniper = true;
+      // T.16000M FCS / VKB mini-throttle slider: axis 3 (or axis 6) in [-1..+1], -1 = full forward (100%)
+      if (info.hasThrottle && !foundThrottle && Array.isArray(gp.axes)) {
+        const rawSlider = gp.axes.length > 6 ? gp.axes[6] : (gp.axes.length > 3 ? gp.axes[3] : null);
+        if (typeof rawSlider === "number" && Number.isFinite(rawSlider)) {
+          const norm = Math.max(0, Math.min(1, (1 - rawSlider) * 0.5));
+          speedTrim = 0.40 + 0.60 * norm;
+          foundThrottle = true;
+        }
+      }
     }
-    ax = Math.max(-1, Math.min(1, ax));
-    ay = Math.max(-1, Math.min(1, ay));
+
+    const scale = speedTrim * (sniper ? 0.5 : 1.0);
+    ax = Math.max(-1, Math.min(1, ax)) * scale;
+    ay = Math.max(-1, Math.min(1, ay)) * scale;
+
+    const labels = matched.map((m) => m.info.label);
+    const hasL = labels.includes("VKB EVO L");
+    const hasR = labels.includes("VKB EVO R");
+    fallbackStick.connected = true;
+    fallbackStick.name = (hasL && hasR) ? "VKB EVO L+R" : labels[0];
+    fallbackStick.speedPct = Math.round(speedTrim * 100);
+    fallbackStick.sniper = sniper;
+    fallbackStick.trigger = trig;
+    fallbackStick.active = Math.abs(ax) > 0.001 || Math.abs(ay) > 0.001;
+
     const trigEdge = trig && !gpTriggerPrev;
     gpTriggerPrev = trig;
     if (trigEdge) {
       audio.unlock();
       simInput("trigger");
     }
-    if (Math.abs(ax) > 0.001 || Math.abs(ay) > 0.001) {
+    if (fallbackStick.active) {
       gpSentZero = false;
       simInput("stick", { x: ax, y: ay, dt });
     } else if (!gpSentZero) {

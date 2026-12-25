@@ -61,30 +61,30 @@ const DEFAULT_STEPPERS = [
 ];
 
 const DEFAULT_VWHEELS = [
-  // 6 gantry depth wheels rolling along X-axis (3 on left trolley, 3 on right trolley)
-  { id: "gw_l1", pos_mm: [10, 195, 531.5], axis: [1, 0, 0], parent: "gantry" },
-  { id: "gw_l2", pos_mm: [10, 235, 531.5], axis: [1, 0, 0], parent: "gantry" },
-  { id: "gw_l3", pos_mm: [10, 215, 468.5], axis: [1, 0, 0], parent: "gantry" },
-  { id: "gw_r1", pos_mm: [410, 195, 531.5], axis: [1, 0, 0], parent: "gantry" },
-  { id: "gw_r2", pos_mm: [410, 235, 531.5], axis: [1, 0, 0], parent: "gantry" },
-  { id: "gw_r3", pos_mm: [410, 215, 468.5], axis: [1, 0, 0], parent: "gantry" },
-  // 3 carriage X wheels rolling along Y_cad (D) axis
-  { id: "cw_1", pos_mm: [195, 215, 531.5], axis: [0, 1, 0], parent: "carriage" },
-  { id: "cw_2", pos_mm: [235, 215, 531.5], axis: [0, 1, 0], parent: "carriage" },
-  { id: "cw_3", pos_mm: [215, 215, 488.5], axis: [0, 1, 0], parent: "carriage" },
+  // 6 gantry depth wheels rolling along X-axis (top Z=530.35 -> -1.0, bottom Z=469.65 -> +1.0)
+  { id: "gw_l1", pos_mm: [20, 190, 530.35], axis: [1, 0, 0], parent: "gantry", spin_source: "wheel_d_rad", spin_sign: -1.0 },
+  { id: "gw_l2", pos_mm: [20, 240, 530.35], axis: [1, 0, 0], parent: "gantry", spin_source: "wheel_d_rad", spin_sign: -1.0 },
+  { id: "gw_l3", pos_mm: [20, 215, 469.65], axis: [1, 0, 0], parent: "gantry", spin_source: "wheel_d_rad", spin_sign: 1.0 },
+  { id: "gw_r1", pos_mm: [410, 190, 530.35], axis: [1, 0, 0], parent: "gantry", spin_source: "wheel_d_rad", spin_sign: -1.0 },
+  { id: "gw_r2", pos_mm: [410, 240, 530.35], axis: [1, 0, 0], parent: "gantry", spin_source: "wheel_d_rad", spin_sign: -1.0 },
+  { id: "gw_r3", pos_mm: [410, 215, 469.65], axis: [1, 0, 0], parent: "gantry", spin_source: "wheel_d_rad", spin_sign: 1.0 },
+  // 3 carriage X wheels rolling along Y_cad (D) axis (top Z=530.35 -> +1.0, bottom Z=489.65 -> -1.0)
+  { id: "cw_1", pos_mm: [190, 215, 530.35], axis: [0, 1, 0], parent: "carriage", spin_source: "wheel_x_rad", spin_sign: 1.0 },
+  { id: "cw_2", pos_mm: [240, 215, 530.35], axis: [0, 1, 0], parent: "carriage", spin_source: "wheel_x_rad", spin_sign: 1.0 },
+  { id: "cw_3", pos_mm: [215, 215, 489.65], axis: [0, 1, 0], parent: "carriage", spin_source: "wheel_x_rad", spin_sign: -1.0 },
 ];
 
 const DEFAULT_F695 = [
-  // 4 front depth idlers (dual stacked on left & right) spinning around X
-  { id: "idl_dl_a", pos_mm: [36, 14, 549.3], axis: [1, 0, 0], parent: "frame", spin_source: "pulley_d_rad" },
-  { id: "idl_dl_b", pos_mm: [41, 14, 549.3], axis: [1, 0, 0], parent: "frame", spin_source: "pulley_d_rad" },
-  { id: "idl_dr_a", pos_mm: [394, 14, 549.3], axis: [1, 0, 0], parent: "frame", spin_source: "pulley_d_rad" },
-  { id: "idl_dr_b", pos_mm: [389, 14, 549.3], axis: [1, 0, 0], parent: "frame", spin_source: "pulley_d_rad" },
-  // 2 right X-gantry idlers spinning around Y_cad
-  { id: "idl_xr_a", pos_mm: [421, 235, 566.0], axis: [0, 1, 0], parent: "gantry", spin_source: "pulley_x_rad" },
-  { id: "idl_xr_b", pos_mm: [421, 240, 566.0], axis: [0, 1, 0], parent: "gantry", spin_source: "pulley_x_rad" },
-  // 1 front hoist outrigger bearing spinning around -Y_cad
-  { id: "idl_hoist", pos_mm: [203, 181, 572.5], axis: [0, -1, 0], parent: "carriage", spin_source: "spool_rad" },
+  // 4 front depth idlers coaxial on D=14.0 axle
+  { id: "idl_dl_a", pos_mm: [43, 14, 549.3], axis: [1, 0, 0], parent: "frame", spin_source: "pulley_d_rad", spin_sign: 1.0 },
+  { id: "idl_dl_b", pos_mm: [47, 14, 549.3], axis: [-1, 0, 0], parent: "frame", spin_source: "pulley_d_rad", spin_sign: -1.0 },
+  { id: "idl_dr_a", pos_mm: [387, 14, 549.3], axis: [-1, 0, 0], parent: "frame", spin_source: "pulley_d_rad", spin_sign: -1.0 },
+  { id: "idl_dr_b", pos_mm: [383, 14, 549.3], axis: [1, 0, 0], parent: "frame", spin_source: "pulley_d_rad", spin_sign: 1.0 },
+  // 2 right X-gantry idlers spinning around ±Y_cad
+  { id: "idl_xr_a", pos_mm: [421, 242, 566.0], axis: [0, 1, 0], parent: "gantry", spin_source: "pulley_x_rad", spin_sign: -1.0 },
+  { id: "idl_xr_b", pos_mm: [421, 246, 566.0], axis: [0, -1, 0], parent: "gantry", spin_source: "pulley_x_rad", spin_sign: 1.0 },
+  // 1 front hoist outrigger bearing spinning around -Y_cad (inverted against fixed spool +Y axis)
+  { id: "idl_hoist", pos_mm: [203, 166.5, 572.5], axis: [0, -1, 0], parent: "carriage", spin_source: "spool_rad", spin_sign: -1.0 },
 ];
 
 // ---------------------------------------------------------------------------
@@ -1044,23 +1044,171 @@ function createBeltLoopGeometry(THREE, p0, r0, p1, r1, beltWidth = 6.0, beltThic
   }
 
   const geom = new THREE.BufferGeometry();
-  geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  const posAttr = new THREE.BufferAttribute(positions, 3);
+  posAttr.setUsage(THREE.DynamicDrawUsage);
+  geom.setAttribute("position", posAttr);
   geom.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
   geom.setIndex(indices);
   geom.computeVertexNormals();
-  return { geom, totalLen };
+  const normAttr = geom.attributes.normal;
+  if (normAttr) normAttr.setUsage(THREE.DynamicDrawUsage);
+
+  // Pre-index straight-span inner-face slices for zero-allocation dynamic 3D tooth phase shifting
+  // (locks 3D tooth relief 1:1 with scrolling GT2 texture UVs — zero texture/geometry strobing!)
+  let straightCount = 0;
+  for (let i = 0; i <= n; i++) {
+    if (samples[i % n].straight > 1e-4) straightCount++;
+  }
+  const stSlice = new Int32Array(straightCount);
+  const stBaseX = new Float32Array(straightCount);
+  const stBaseY = new Float32Array(straightCount);
+  const stNx = new Float32Array(straightCount);
+  const stNy = new Float32Array(straightCount);
+  const stTx = new Float32Array(straightCount);
+  const stTy = new Float32Array(straightCount);
+  const stArcLen = new Float32Array(straightCount);
+  const stWeight = new Float32Array(straightCount);
+
+  let k = 0;
+  for (let i = 0; i <= n; i++) {
+    const s = samples[i % n];
+    if (s.straight <= 1e-4) continue;
+    const sp = samples[(i - 1 + n) % n];
+    const sn = samples[(i + 1) % n];
+    const tdx = sn.x - sp.x;
+    const tdy = sn.y - sp.y;
+    const tlen = Math.hypot(tdx, tdy) || 1.0;
+    stSlice[k] = i;
+    stBaseX[k] = s.x;
+    stBaseY[k] = s.y;
+    stNx[k] = s.nx;
+    stNy[k] = s.ny;
+    stTx[k] = tdx / tlen;
+    stTy[k] = tdy / tlen;
+    stArcLen[k] = arcLen[i];
+    stWeight[k] = s.straight;
+    k++;
+  }
+
+  const toothAnim = {
+    posArr: positions,
+    normArr: normAttr ? normAttr.array : null,
+    posAttr,
+    normAttr,
+    ht,
+    vertsPerSlice,
+    count: straightCount,
+    stSlice,
+    stBaseX,
+    stBaseY,
+    stNx,
+    stNy,
+    stTx,
+    stTy,
+    stArcLen,
+    stWeight,
+    lastPhaseMm: NaN,
+  };
+
+  return { geom, totalLen, toothAnim };
 }
 
 /**
- * Creates a unit-radius (R_outer = 1.0, R_inner = 0.68) annular wound GT2 belt pack sleeve
- * aligned along local Y (CAD D axis). Scale X & Z by R_outer (14.8..17.8 mm) to visualize
- * belt unwinding/rewinding on the hoist spool drum.
+ * Zero-allocation in-place 3D GT2 belt tooth relief phase updater.
+ * Shifts straight-span inner teeth & analytic inner-face normals by `phaseOffsetMm`
+ * so 3D teeth scroll in exact phase lock with the 2mm-pitch GT2 texture UV offset.
+ */
+function updateBeltToothPhase(toothAnim, phaseOffsetMm) {
+  if (!toothAnim || toothAnim.count === 0) return;
+  if (Number.isFinite(toothAnim.lastPhaseMm) && Math.abs(phaseOffsetMm - toothAnim.lastPhaseMm) < 1e-4) {
+    return;
+  }
+  toothAnim.lastPhaseMm = phaseOffsetMm;
+
+  const {
+    posArr,
+    normArr,
+    posAttr,
+    normAttr,
+    ht,
+    vertsPerSlice,
+    count,
+    stSlice,
+    stBaseX,
+    stBaseY,
+    stNx,
+    stNy,
+    stTx,
+    stTy,
+    stArcLen,
+    stWeight,
+  } = toothAnim;
+
+  for (let k = 0; k < count; k++) {
+    const al = stArcLen[k];
+    const w = stWeight[k];
+    // Matches buildGt2BeltTextures: 32 teeth per 64 mm = 2.0 mm pitch
+    const raw = (al + phaseOffsetMm) * 0.5;
+    const phase = raw - Math.floor(raw);
+    const signedDist = phase - 0.5;
+    const dist = signedDist < 0 ? -signedDist : signedDist;
+
+    let tooth = 0.0;
+    let dInnerDal = 0.0;
+    if (dist <= 0.14) {
+      tooth = 1.0;
+    } else if (dist < 0.32) {
+      const u = (0.32 - dist) * 5.55555556; // 1 / 0.18
+      tooth = u * u * (3.0 - 2.0 * u);
+      const dToothDu = 6.0 * u * (1.0 - u);
+      const signDist = signedDist >= 0.0 ? 1.0 : -1.0;
+      // d(innerDepth)/d(al) = (0.56 * w) * dToothDu * (-1/0.18) * signDist * 0.5
+      dInnerDal = -1.55555556 * w * dToothDu * signDist;
+    }
+
+    const innerDepth = ht + (tooth * 2.0 - 1.0) * 0.28 * w;
+    const nx = stNx[k];
+    const ny = stNy[k];
+    const ix = stBaseX[k] - nx * innerDepth;
+    const iy = stBaseY[k] - ny * innerDepth;
+
+    const vBase = stSlice[k] * vertsPerSlice;
+    // All 4 inner-edge vertices across Faces 1, 2, 3 share (ix, iy)
+    const o3 = (vBase + 3) * 3;
+    const o4 = (vBase + 4) * 3;
+    const o5 = (vBase + 5) * 3;
+    const o6 = (vBase + 6) * 3;
+    posArr[o3] = ix; posArr[o3 + 1] = iy;
+    posArr[o4] = ix; posArr[o4 + 1] = iy;
+    posArr[o5] = ix; posArr[o5 + 1] = iy;
+    posArr[o6] = ix; posArr[o6 + 1] = iy;
+
+    // Analytic inner toothed face normal: normalize(-N - slope * T)
+    if (normArr) {
+      let fnx = -nx - dInnerDal * stTx[k];
+      let fny = -ny - dInnerDal * stTy[k];
+      const flen = Math.hypot(fnx, fny) || 1.0;
+      fnx /= flen;
+      fny /= flen;
+      normArr[o4] = fnx; normArr[o4 + 1] = fny; normArr[o4 + 2] = 0.0;
+      normArr[o5] = fnx; normArr[o5 + 1] = fny; normArr[o5 + 2] = 0.0;
+    }
+  }
+
+  posAttr.needsUpdate = true;
+  if (normAttr) normAttr.needsUpdate = true;
+}
+
+/**
+ * Creates a unit-radius (R_outer = 1.0, R_inner = 0.74) annular wound GT2 belt pack sleeve
+ * aligned along local Y (CAD D axis). Scale X & Z by R_outer (12.8..15.6 mm) to visualize
+ * belt unwinding/rewinding strictly inside the hoist spool grooves (r_core=12 mm, flange=18 mm).
  */
 function createWoundBeltSleeveGeometry(THREE, widthMm = 6.0, radialSegs = 36) {
   const hw = widthMm * 0.5;
   const rOut = 1.0;
-  const rIn = 0.68;
-  const uCircum = (Math.PI * 2 * 16.5) / 64.0; // ~1.62 Gates 64 mm repeats around drum
+  const rIn = 0.74;
+  const uCircum = (Math.PI * 2 * 14.5) / 64.0; // Gates 64 mm repeats around drum
 
   const positions = [];
   const normals = [];
@@ -1306,13 +1454,22 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
     const axis = getAxis(ws, ws.parent === "carriage" ? [0, 1, 0] : [1, 0, 0]);
     orientZToVector(THREE, w.root, axis);
     const parent = ws.parent || (Math.abs(axis[1]) > 0.5 ? "carriage" : "gantry");
-    placeInParent(w.root, getPos(ws), parent);
+    const pos = getPos(ws);
+    placeInParent(w.root, pos, parent);
     ssrMeshes.push(...w.ssrMeshes);
 
-    if (parent === "carriage" || ws.spin_source === "wheel_x_rad") {
-      carriageWheelSpins.push(w.spinGroup);
+    const isCarriage = parent === "carriage" || ws.spin_source === "wheel_x_rad";
+    // Safe default spin_sign matching sim3d_assets.py when manifest omits spin_sign
+    let spinSign = Number(ws.spin_sign);
+    if (!Number.isFinite(spinSign)) {
+      const zMm = pos[2] ?? 510.0;
+      spinSign = isCarriage ? (zMm > 505.0 ? 1.0 : -1.0) : (zMm > 500.0 ? -1.0 : 1.0);
+    }
+
+    if (isCarriage) {
+      carriageWheelSpins.push({ spinGroup: w.spinGroup, sign: spinSign });
     } else {
-      gantryWheelSpins.push(w.spinGroup);
+      gantryWheelSpins.push({ spinGroup: w.spinGroup, sign: spinSign });
     }
   }
 
@@ -1337,7 +1494,14 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
       else if (parent === "gantry") source = "pulley_x_rad";
       else source = "pulley_d_rad";
     }
-    idlerSpinners.push({ spinGroup: b.spinGroup, source });
+    // Safe default spin_sign matching sim3d_assets.py when manifest omits spin_sign
+    let spinSign = Number(bs.spin_sign);
+    if (!Number.isFinite(spinSign)) {
+      if (source === "spool_rad") spinSign = (axis[1] ?? -1.0) < 0 ? -1.0 : 1.0;
+      else if (source === "pulley_x_rad") spinSign = (axis[1] ?? 1.0) >= 0 ? -1.0 : 1.0;
+      else spinSign = (axis[0] ?? 1.0) >= 0 ? 1.0 : -1.0;
+    }
+    idlerSpinners.push({ spinGroup: b.spinGroup, source, sign: spinSign });
   }
 
   // --- 4. 5x Detailed NEMA-17 42-34 Stepper Motors ---
@@ -1421,7 +1585,7 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
   const hoistBeltMat = mats.makeBeltMaterial();
 
   const addLoopBelt = (name, p0, r0, p1, r1, matInfo, parent, rotFn) => {
-    const { geom } = createBeltLoopGeometry(THREE, p0, r0, p1, r1, 6.0, 1.38);
+    const { geom, toothAnim } = createBeltLoopGeometry(THREE, p0, r0, p1, r1, 6.0, 1.38);
     const mesh = new THREE.Mesh(geom, matInfo.mat);
     mesh.name = name;
     mesh.castShadow = true;
@@ -1429,7 +1593,7 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
     rotFn(mesh);
     parent.add(mesh);
     beltMeshes.push(mesh);
-    return mesh;
+    return { mesh, toothAnim };
   };
 
   // Left & Right Depth Loops wrap around rear pulley (D=410, Z=549.3) and front idler (D=14, Z=549.3)
@@ -1440,7 +1604,7 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
   const dlR = dlSpec.radius_mm ?? 6.37;
   const drR = drSpec.radius_mm ?? 6.37;
 
-  addLoopBelt(
+  const depthBeltL = addLoopBelt(
     "gt2_belt_depth_left",
     [dlSpec.d_front_mm ?? 14.0, dlZ],
     dlSpec.r_front_mm ?? dlR,
@@ -1459,7 +1623,7 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
       m.position.set(dlSpec.x_mm ?? 45.0, 0, 0);
     },
   );
-  addLoopBelt(
+  const depthBeltR = addLoopBelt(
     "gt2_belt_depth_right",
     [drSpec.d_front_mm ?? 14.0, drZ],
     drSpec.r_front_mm ?? drR,
@@ -1482,7 +1646,7 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
   const gxSpec = beltDefs.gantry_x || { x_left_mm: 9.0, x_right_mm: 421.0, d_mm: 244.0, z_center_mm: 566.0, radius_mm: 6.37 };
   const gxZ = gxSpec.z_center_mm ?? gxSpec.z_mm ?? 566.0;
   const gxR = gxSpec.radius_mm ?? 6.37;
-  addLoopBelt(
+  const gantryBeltX = addLoopBelt(
     "gt2_belt_gantry_x",
     [gxSpec.x_left_mm ?? 9.0, gxZ],
     gxSpec.r_left_mm ?? gxR,
@@ -1503,14 +1667,17 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
   );
 
   // Twin Dynamic Hoist GT2 Straps (persistent zero-allocation 24-segment 4-sided ribbons)
-  // Aligned cleanly inside BOTH hoist-spool.stl (D in [168.6..197.0]) and claw-yoke.stl
-  // (D in [162.88..190.88]) at D_offsets = [-6.0, +6.0] around D_mid = 179.5, tangent X = spoolWorld[0] + 16.5.
+  // Seated strictly inside the two real r_core = 12.0 mm hoist-spool.stl grooves at
+  // D = [177.25, 185.25] (matching claw-yoke.stl top slots!), tangent X = spoolWorld[0] + R_outer.
   const hoistSpec = beltDefs.hoist_twin || {};
   const spoolWorld = hoistSpec.spool_center_mm || hoistSpec.spool_pos_mm || stepRef.spool_pos_mm || [203.0, 182.8, 572.5];
-  const hoistBeltXWorld = spoolWorld[0] + 16.5;
-  const HOIST_D_MID = 179.5;
-  const HOIST_D_OFFSETS = [-6.0, 6.0];
-  const hoistBeltDList = [HOIST_D_MID + HOIST_D_OFFSETS[0], HOIST_D_MID + HOIST_D_OFFSETS[1]];
+  const hoistBeltDList = (hoistSpec.spool_groove_radius_mm !== undefined && Array.isArray(hoistSpec.belt_d_list_mm) && hoistSpec.belt_d_list_mm.length >= 2)
+    ? [Number(hoistSpec.belt_d_list_mm[0]), Number(hoistSpec.belt_d_list_mm[1])]
+    : [177.25, 185.25];
+  const HOIST_D_MID = 0.5 * (hoistBeltDList[0] + hoistBeltDList[1]);
+  const HOIST_D_OFFSETS = [hoistBeltDList[0] - HOIST_D_MID, hoistBeltDList[1] - HOIST_D_MID];
+  const SPOOL_R_OUTER_MAX = Number(hoistSpec.spool_outer_max_mm ?? 15.6);
+  const SPOOL_R_OUTER_MIN = Number(hoistSpec.spool_outer_min_mm ?? 12.8);
 
   const HOIST_SEGS = 24;
   const hoistRibbonL = createHoistRibbonBuffers(THREE, HOIST_SEGS);
@@ -1530,7 +1697,7 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
   frameGroup.add(hoistBeltL, hoistBeltR);
   beltMeshes.push(hoistBeltL, hoistBeltR);
 
-  // Twin Wound GT2 Belt Drum Sleeves on the Hoist Spool (shrinks from 17.8 mm -> 14.8 mm as belt pays out)
+  // Twin Wound GT2 Belt Drum Sleeves strictly inside the two spool grooves (R_outer = 15.6 -> 12.8 mm < 18.0 mm flange!)
   const hoistSpoolSleeveGroup = new THREE.Group();
   hoistSpoolSleeveGroup.name = "gt2_hoist_spool_sleeves";
   placeInParent(hoistSpoolSleeveGroup, [spoolWorld[0], HOIST_D_MID, spoolWorld[2]], "carriage");
@@ -1844,33 +2011,38 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
     const swingX = Number(state.swing_x ?? 0);
     const swingD = Number(state.swing_d ?? 0);
 
-    // 1. Roll 6 gantry V-wheels & 3 carriage V-wheels
-    for (const sp of gantryWheelSpins) sp.rotation.z = wheelDRad;
-    for (const sp of carriageWheelSpins) sp.rotation.z = wheelXRad;
+    // 1. Roll 6 gantry V-wheels & 3 carriage V-wheels with exact STEP spin_sign
+    for (const w of gantryWheelSpins) w.spinGroup.rotation.z = wheelDRad * w.sign;
+    for (const w of carriageWheelSpins) w.spinGroup.rotation.z = wheelXRad * w.sign;
 
-    // 2. Spin 7 F695-2RS idler bearings
+    // 2. Spin 7 F695-2RS idler bearings with exact STEP spin_sign
     for (const idl of idlerSpinners) {
-      if (idl.source === "spool_rad") idl.spinGroup.rotation.z = spoolRad;
-      else if (idl.source === "pulley_x_rad") idl.spinGroup.rotation.z = pulleyXRad;
-      else idl.spinGroup.rotation.z = pulleyDRad;
+      if (idl.source === "spool_rad") idl.spinGroup.rotation.z = spoolRad * idl.sign;
+      else if (idl.source === "pulley_x_rad") idl.spinGroup.rotation.z = pulleyXRad * idl.sign;
+      else idl.spinGroup.rotation.z = pulleyDRad * idl.sign;
     }
 
     // 3. Spin T8x2 single-start helical leadscrew + high-contrast plum jaw coupler
     screwSpinGroup.rotation.z = screwRad;
 
-    // 4. Scroll closed-loop GT2 belt UV offsets 1:1 with moving carriages/trolleys (64.0 mm U-repeat)
+    // 4. Scroll closed-loop GT2 belt UV offsets AND 3D inner tooth relief phase 1:1 (zero strobing!)
     const uvPerMm = 1.0 / 64.0;
     for (const mp of depthBeltLMat.maps) mp.offset.x = -d * uvPerMm;
     for (const mp of depthBeltRMat.maps) mp.offset.x = -d * uvPerMm;
     for (const mp of gantryBeltXMat.maps) mp.offset.x = -x * uvPerMm;
+    updateBeltToothPhase(depthBeltL.toothAnim, -d);
+    updateBeltToothPhase(depthBeltR.toothAnim, -d);
+    updateBeltToothPhase(gantryBeltX.toothAnim, -x);
 
-    // 5. Update wound GT2 drum sleeves on hoist spool (unwind/rewind radius + rotation)
-    const spoolOuterR = Math.max(12.0, 17.8 - (Math.max(0.0, Math.min(220.0, y)) / 220.0) * 3.0);
+    // 5. Update wound GT2 drum sleeves inside the two real r_core=12 mm spool grooves:
+    //    R_outer = 15.6 - (y / 220.0) * 2.8 mm (< 18.0 mm flange!), rotation.y = +spoolRad (+X tangent pays down!)
+    const yClamped = Math.max(0.0, Math.min(220.0, y));
+    const spoolOuterR = SPOOL_R_OUTER_MAX - (yClamped / 220.0) * (SPOOL_R_OUTER_MAX - SPOOL_R_OUTER_MIN);
     hoistSleeveL.scale.set(spoolOuterR, 1.0, spoolOuterR);
     hoistSleeveR.scale.set(spoolOuterR, 1.0, spoolOuterR);
-    hoistSpoolSleeveGroup.rotation.y = -spoolRad;
+    hoistSpoolSleeveGroup.rotation.y = spoolRad;
 
-    // 6. Update twin vertical hoist GT2 straps (yoke-locked UVs + physical slack bow)
+    // 6. Update twin vertical hoist GT2 straps (tangent attached live at X = spoolWorld[0] + spoolOuterR!)
     const clawWorldX = anchors?.clawX ?? (92.0 + x);
     const clawWorldD = anchors?.clawD ?? (64.0 + d);
     const dxTravel = clawWorldX - stepRef.claw_x_mm;
@@ -1882,7 +2054,7 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
     _eulerSwing.set(-swingD * DEG2RAD, swingX * DEG2RAD, 0, "YXZ");
     _quatSwing.setFromEuler(_eulerSwing);
 
-    const beltOffX = hoistBeltXWorld - stepRef.claw_x_mm;
+    const beltOffX = (spoolWorld[0] + spoolOuterR) - stepRef.claw_x_mm;
     const dOffL = hoistBeltDList[0] - stepRef.claw_d_mm;
     const dOffR = hoistBeltDList[1] - stepRef.claw_d_mm;
 
@@ -2356,6 +2528,247 @@ function buildTrophy(THREE, r, accentColor) {
   return g;
 }
 
+function buildPlushOctopus(THREE, r, accentColor, pbr = null) {
+  const g = new THREE.Group();
+  g.name = "prize_plush_octopus";
+
+  const baseHex = accentColor || "#ff6ca8";
+  const bodyCol = new THREE.Color(baseHex);
+  const pastelCol = bodyCol.clone().lerp(new THREE.Color(0xfff4f8), 0.58);
+
+  const plushBodyMat = pbr?.createPlushMaterial
+    ? pbr.createPlushMaterial(bodyCol)
+    : new THREE.MeshPhysicalMaterial({
+        color: bodyCol,
+        roughness: 0.88,
+        metalness: 0.0,
+        sheen: 0.85,
+        sheenRoughness: 0.65,
+        sheenColor: pastelCol,
+      });
+
+  const plushBellyMat = pbr?.createPlushMaterial
+    ? pbr.createPlushMaterial(pastelCol, { normalScale: 0.72 })
+    : new THREE.MeshPhysicalMaterial({
+        color: pastelCol,
+        roughness: 0.90,
+        metalness: 0.0,
+        sheen: 0.75,
+        sheenRoughness: 0.70,
+        sheenColor: new THREE.Color(0xffffff),
+      });
+
+  const buttonMat = new THREE.MeshPhysicalMaterial({
+    color: 0x111318,
+    metalness: 0.06,
+    roughness: 0.14,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.08,
+  });
+  const threadMat = new THREE.MeshStandardMaterial({ color: 0xf4eee8, roughness: 0.85 });
+  const cheekMat = new THREE.MeshStandardMaterial({ color: 0xff8599, roughness: 0.88 });
+  const smileMat = new THREE.MeshStandardMaterial({ color: 0x261a20, roughness: 0.82 });
+
+  // Plump round minky plush head dome
+  const head = new THREE.Mesh(new THREE.SphereGeometry(r * 0.68, 28, 22), plushBodyMat);
+  head.scale.set(1.02, 1.0, 0.94);
+  head.position.set(0, 0, r * 0.24);
+  head.castShadow = true;
+  head.receiveShadow = true;
+  g.add(head);
+
+  // Soft pastel under-belly cushion
+  const belly = new THREE.Mesh(new THREE.SphereGeometry(r * 0.50, 20, 14), plushBellyMat);
+  belly.scale.set(1.0, 1.0, 0.56);
+  belly.position.set(0, 0, -r * 0.24);
+  belly.castShadow = true;
+  belly.receiveShadow = true;
+  g.add(belly);
+
+  // 8 curled stubby plush tentacles radially arranged around the base
+  const tipGeo = new THREE.SphereGeometry(r * 0.155, 14, 12);
+  const nubGeo = new THREE.SphereGeometry(r * 0.075, 10, 8);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(ca * r * 0.34, sa * r * 0.34, -r * 0.22),
+      new THREE.Vector3(ca * r * 0.62, sa * r * 0.62, -r * 0.42),
+      new THREE.Vector3(ca * r * 0.84, sa * r * 0.84, -r * 0.34),
+      new THREE.Vector3(ca * r * 0.82, sa * r * 0.82, -r * 0.12),
+    ]);
+    const tentacle = new THREE.Mesh(new THREE.TubeGeometry(curve, 12, r * 0.155, 10, false), plushBodyMat);
+    tentacle.castShadow = true;
+    tentacle.receiveShadow = true;
+    g.add(tentacle);
+
+    const tip = new THREE.Mesh(tipGeo, plushBodyMat);
+    tip.position.set(ca * r * 0.82, sa * r * 0.82, -r * 0.12);
+    tip.castShadow = true;
+    g.add(tip);
+
+    // Contrasting pastel suction nubs underneath each tentacle
+    for (const [radF, zF] of [[0.56, -0.52], [0.76, -0.46]]) {
+      const nub = new THREE.Mesh(nubGeo, plushBellyMat);
+      nub.position.set(ca * r * radF, sa * r * radF, r * zF);
+      g.add(nub);
+    }
+  }
+
+  // Stitched glossy black button eyes on front (-Y face in CAD)
+  const eyeGeo = new THREE.CylinderGeometry(r * 0.125, r * 0.135, r * 0.075, 18);
+  const stitchGeo = new THREE.BoxGeometry(r * 0.095, r * 0.024, r * 0.022);
+  const catchGeo = new THREE.SphereGeometry(r * 0.032, 8, 8);
+  for (const sx of [-1, 1]) {
+    const eyeGrp = new THREE.Group();
+    eyeGrp.position.set(sx * r * 0.27, -r * 0.61, r * 0.28);
+    eyeGrp.rotation.set(0.18, 0, sx * -0.34);
+    g.add(eyeGrp);
+
+    const btn = new THREE.Mesh(eyeGeo, buttonMat);
+    btn.castShadow = true;
+    eyeGrp.add(btn);
+
+    // Cross-stitched thread X in center of button
+    const st1 = new THREE.Mesh(stitchGeo, threadMat);
+    st1.position.set(0, -r * 0.038, 0);
+    st1.rotation.y = Math.PI / 4;
+    eyeGrp.add(st1);
+    const st2 = new THREE.Mesh(stitchGeo, threadMat);
+    st2.position.set(0, -r * 0.038, 0);
+    st2.rotation.y = -Math.PI / 4;
+    eyeGrp.add(st2);
+
+    // Tiny specular catchlight bead
+    const dot = new THREE.Mesh(catchGeo, threadMat);
+    dot.position.set(sx * -r * 0.045, -r * 0.035, r * 0.05);
+    eyeGrp.add(dot);
+
+    // Rosy plush cheek blush
+    const cheek = new THREE.Mesh(new THREE.SphereGeometry(r * 0.11, 12, 10), cheekMat);
+    cheek.scale.set(1.2, 0.42, 0.72);
+    cheek.position.set(sx * r * 0.42, -r * 0.56, r * 0.10);
+    g.add(cheek);
+  }
+
+  // Cute embroidered curved smile
+  const smile = new THREE.Mesh(
+    new THREE.TorusGeometry(r * 0.14, r * 0.024, 8, 16, Math.PI),
+    smileMat,
+  );
+  smile.position.set(0, -r * 0.66, r * 0.13);
+  smile.rotation.set(Math.PI / 2, 0, Math.PI);
+  g.add(smile);
+
+  return g;
+}
+
+function buildMakerLootBox(THREE, r, accentColor, pbr = null) {
+  const g = new THREE.Group();
+  g.name = "prize_maker_loot_box";
+
+  const foilHex = accentColor || "#ff9a2e";
+  const foilColor = new THREE.Color(foilHex);
+  const hsl = { h: 0, s: 0, l: 0 };
+  foilColor.getHSL(hsl);
+  // Alternate matte-black TH3D Studio electronics parcel & warm kraft cardboard parcel
+  const isMatteBlack = hsl.h > 0.42 && hsl.h < 0.85;
+  const boxStockColor = isMatteBlack ? 0x22262e : 0xc69562;
+
+  const boxMat = pbr?.createLootBoxMaterial
+    ? pbr.createLootBoxMaterial(boxStockColor, isMatteBlack ? { clearcoat: 0.14, clearcoatRoughness: 0.46 } : {})
+    : new THREE.MeshPhysicalMaterial({
+        color: boxStockColor,
+        roughness: 0.82,
+        metalness: 0.02,
+      });
+
+  const foilMat = new THREE.MeshPhysicalMaterial({
+    color: foilColor,
+    metalness: 0.82,
+    roughness: 0.16,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.65,
+  });
+
+  const twineMat = new THREE.MeshPhysicalMaterial({
+    color: isMatteBlack ? 0x39ff6a : 0xd83242,
+    metalness: 0.12,
+    roughness: 0.42,
+    clearcoat: 0.35,
+  });
+
+  const labelMat = new THREE.MeshStandardMaterial({
+    color: 0xf4f1e8,
+    roughness: 0.52,
+    metalness: 0.02,
+  });
+  const seamMat = new THREE.MeshStandardMaterial({
+    color: isMatteBlack ? 0x12151a : 0x7c5834,
+    roughness: 0.88,
+  });
+
+  const bw = r * 1.44;
+  const bd = r * 1.32;
+  const bh = r * 1.18;
+
+  // Main TH3D electronics prize parcel body
+  const body = new THREE.Mesh(new THREE.BoxGeometry(bw, bd, bh), boxMat);
+  body.castShadow = true;
+  body.receiveShadow = true;
+  g.add(body);
+
+  // Subtle top lid tuck-flap seam line
+  const lidSeam = new THREE.Mesh(new THREE.BoxGeometry(bw * 1.008, bd * 1.008, r * 0.045), seamMat);
+  lidSeam.position.z = bh * 0.36;
+  g.add(lidSeam);
+
+  // Colorful metallic foil sticker band wrapping the box waist
+  const foilBand = new THREE.Mesh(new THREE.BoxGeometry(bw * 1.022, bd * 1.022, bh * 0.24), foilMat);
+  foilBand.position.z = -bh * 0.04;
+  foilBand.castShadow = true;
+  g.add(foilBand);
+
+  // Crossed twine / satin ribbon straps wrapping X and Y around all sides
+  const strapW = r * 0.18;
+  const strapX = new THREE.Mesh(new THREE.BoxGeometry(bw * 1.038, strapW, bh * 1.038), twineMat);
+  strapX.castShadow = true;
+  g.add(strapX);
+  const strapY = new THREE.Mesh(new THREE.BoxGeometry(strapW, bd * 1.038, bh * 1.038), twineMat);
+  strapY.castShadow = true;
+  g.add(strapY);
+
+  // Top center ribbon knot + dual-loop bow
+  const knot = new THREE.Mesh(new THREE.SphereGeometry(r * 0.14, 14, 10), twineMat);
+  knot.scale.set(1.15, 1.15, 0.72);
+  knot.position.z = bh * 0.54;
+  knot.castShadow = true;
+  g.add(knot);
+
+  const loopGeo = new THREE.TorusGeometry(r * 0.18, r * 0.055, 8, 18);
+  for (const sx of [-1, 1]) {
+    const loop = new THREE.Mesh(loopGeo, twineMat);
+    loop.position.set(sx * r * 0.21, 0, bh * 0.59);
+    loop.rotation.set(Math.PI * 0.42, sx * 0.48, 0);
+    loop.castShadow = true;
+    g.add(loop);
+  }
+
+  // Crisp TH3D Studio shipping / spec label decal on top corner + barcode bars
+  const sticker = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.34, bd * 0.26, r * 0.025), labelMat);
+  sticker.position.set(-bw * 0.27, -bd * 0.28, bh * 0.506);
+  g.add(sticker);
+  for (let i = 0; i < 3; i++) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.24, bd * 0.028, r * 0.03), seamMat);
+    bar.position.set(-bw * 0.27, -bd * 0.22 - i * bd * 0.055, bh * 0.512);
+    g.add(bar);
+  }
+
+  return g;
+}
+
 export function createHeroPrizeMesh({ THREE, pbr = null, prize = {}, key = "" }) {
   const r = Math.max(8.0, Number(prize.r ?? 18.0));
   const color = prize.color || "#39ff6a";
@@ -2374,9 +2787,22 @@ export function createHeroPrizeMesh({ THREE, pbr = null, prize = {}, key = "" })
     mesh = buildMysteryCube(THREE, r, color);
   } else if (rawKind === "trophy") {
     mesh = buildTrophy(THREE, r, color);
+  } else if (rawKind === "plush_octopus" || rawKind === "octopus" || rawKind === "plush") {
+    mesh = buildPlushOctopus(THREE, r, color, pbr);
+  } else if (rawKind === "maker_loot_box" || rawKind === "loot_box" || rawKind === "box") {
+    mesh = buildMakerLootBox(THREE, r, color, pbr);
   } else {
-    // Deterministic fallback cycling across the 6 hero designs
-    const kinds = [buildGachapon, buildChromeSkull, buildSilkSpool, buildZombieDuck, buildMysteryCube, buildTrophy];
+    // Deterministic fallback cycling across all 8 hero prize designs
+    const kinds = [
+      buildGachapon,
+      buildChromeSkull,
+      buildSilkSpool,
+      buildZombieDuck,
+      buildMysteryCube,
+      buildTrophy,
+      buildPlushOctopus,
+      buildMakerLootBox,
+    ];
     const hash = Math.abs(String(key || prize.id || "0").split("").reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 0));
     mesh = kinds[hash % kinds.length](THREE, r, color, pbr);
   }

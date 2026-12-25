@@ -4,6 +4,9 @@
 .piolibdeps/
 build/
 dist/
+native_physics/target/
+app/NecroClawDesktop/bin/
+app/NecroClawDesktop/obj/
 
 # Python
 __pycache__/

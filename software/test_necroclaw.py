@@ -403,17 +403,55 @@ def test_step_registration_and_kinematics() -> None:
             assert r["size_mm"] == [20.0, 420.0, 40.0], f"{rid} size_mm={r['size_mm']}"
             assert r["min_mm"][2] == 480.0 and r["max_mm"][2] == 520.0, f"{rid} Z bounds={r['min_mm'][2]}..{r['max_mm'][2]}"
 
-        # 5. Rotating shaft axes: hoist-spool [0, ±1, 0] and 3x gt2-20t-pulley axes
-        spool_ax = parts["hoist-spool.stl"]["instances"][0]["spin_axis_cad"]
-        assert abs(spool_ax[0]) < 1e-6 and abs(abs(spool_ax[1]) - 1.0) < 1e-6 and abs(spool_ax[2]) < 1e-6, (
-            f"hoist-spool spin_axis_cad={spool_ax} must be [0, ±1, 0]"
+        # 5. Rotating shaft axes, coaxial front F695 idlers, explicit spin_sign & hoist_twin groove dims
+        spool_inst = parts["hoist-spool.stl"]["instances"][0]
+        assert spool_inst["spin_axis_cad"] == [0.0, 1.0, 0.0], (
+            f"hoist-spool spin_axis_cad={spool_inst['spin_axis_cad']} must be [0.0, 1.0, 0.0]"
         )
         pulley_insts = parts["gt2-20t-pulley.stl"]["instances"]
         assert len(pulley_insts) == 3, f"Expected 3 gt2-20t-pulley instances, got {len(pulley_insts)}"
-        p_axes = [tuple(round(v, 3) for v in inst["spin_axis_cad"]) for inst in pulley_insts]
-        assert (0.0, 1.0, 0.0) in p_axes and (1.0, 0.0, 0.0) in p_axes and (-1.0, 0.0, 0.0) in p_axes, (
-            f"Unexpected gt2-20t-pulley axes: {p_axes}"
-        )
+        assert pulley_insts[0]["rot_deg"] == [90.0, 0.0, 0.0], f"pulley_x rot_deg={pulley_insts[0]['rot_deg']}"
+        assert pulley_insts[0]["spin_axis_cad"] == [0.0, -1.0, 0.0], f"pulley_x spin_axis_cad={pulley_insts[0]['spin_axis_cad']}"
+        assert pulley_insts[1]["spin_axis_cad"] == [1.0, 0.0, 0.0], f"pulley_dl spin_axis_cad={pulley_insts[1]['spin_axis_cad']}"
+        assert pulley_insts[2]["spin_axis_cad"] == [1.0, 0.0, 0.0], f"pulley_dr spin_axis_cad={pulley_insts[2]['spin_axis_cad']}"
+
+        # Verify all 7 F695-2RS bearings (coaxial D=14.0 front depth idlers + exact spin_sign)
+        f695_map = {b["id"]: b for b in hw["f695_bearings"]}
+        expected_f695 = {
+            "f695_hoist": ([203.0, 166.5, 572.5], [0.0, -1.0, 0.0], -1.0),
+            "f695_xr_1": ([421.0, 242.0, 566.0], [0.0, 1.0, 0.0], -1.0),
+            "f695_xr_2": ([421.0, 246.0, 566.0], [0.0, -1.0, 0.0], 1.0),
+            "f695_dl_1": ([43.0, 14.0, 549.3], [1.0, 0.0, 0.0], 1.0),
+            "f695_dl_2": ([47.0, 14.0, 549.3], [-1.0, 0.0, 0.0], -1.0),
+            "f695_dr_1": ([383.0, 14.0, 549.3], [-1.0, 0.0, 0.0], -1.0),
+            "f695_dr_2": ([387.0, 14.0, 549.3], [1.0, 0.0, 0.0], 1.0),
+        }
+        assert set(f695_map.keys()) == set(expected_f695.keys())
+        for bid, (exp_c, exp_z, exp_sign) in expected_f695.items():
+            b = f695_map[bid]
+            assert b["center_mm"] == exp_c, f"{bid} center_mm={b['center_mm']} != {exp_c}"
+            assert b["z_axis"] == exp_z, f"{bid} z_axis={b['z_axis']} != {exp_z}"
+            assert b.get("spin_sign") == exp_sign, f"{bid} spin_sign={b.get('spin_sign')} != {exp_sign}"
+
+        # Verify all 9 V-slot wheels carry exact spin_sign
+        vwheel_map = {w["id"]: w for w in hw["v_slot_wheels"]}
+        expected_vwheel_signs = {
+            "wheel_tl_f": -1.0, "wheel_tl_r": -1.0, "wheel_tl_b": 1.0,
+            "wheel_tr_f": -1.0, "wheel_tr_r": -1.0, "wheel_tr_b": 1.0,
+            "wheel_c_tl": 1.0, "wheel_c_tr": 1.0, "wheel_c_b": -1.0,
+        }
+        assert set(vwheel_map.keys()) == set(expected_vwheel_signs.keys())
+        for wid, exp_sign in expected_vwheel_signs.items():
+            assert vwheel_map[wid].get("spin_sign") == exp_sign, (
+                f"{wid} spin_sign={vwheel_map[wid].get('spin_sign')} != {exp_sign}"
+            )
+
+        # Verify hoist_twin groove positions & drum outer radius bounds
+        hoist_twin = hw["gt2_belts"]["hoist_twin"]
+        assert hoist_twin["belt_d_list_mm"] == [177.25, 185.25], f"hoist_twin belt_d_list_mm={hoist_twin['belt_d_list_mm']}"
+        assert hoist_twin["spool_groove_radius_mm"] == 12.0
+        assert hoist_twin["spool_outer_max_mm"] == 15.6
+        assert hoist_twin["spool_outer_min_mm"] == 12.8
 
         # 6. Drivetrain radians & showcase hero prizes (kind + rx, ry, rz) in sim_state
         for k in ("spool_rad", "pulley_x_rad", "pulley_d_rad", "wheel_x_rad", "wheel_d_rad", "screw_rad", "boot_id", "vx", "vd", "vy", "ve"):
@@ -446,11 +484,39 @@ def test_step_registration_and_kinematics() -> None:
         assert abs(m._prev_vx) > 10.0 and abs(m.swing_x) > 0.01, f"Expected continuous jog velocity & sway, got vx={m._prev_vx}, swing_x={m.swing_x}"
         m.set_jog_velocity(0.0, 0.0, auto_start=False)
 
-        expected_kinds = {"gachapon", "chrome_skull", "silk_spool", "zombie_duck", "mystery_cube", "trophy"}
+        expected_kinds = {
+            "gachapon", "chrome_skull", "silk_spool", "zombie_duck",
+            "mystery_cube", "trophy", "plush_octopus", "maker_loot_box",
+        }
         found_kinds = {p["kind"] for p in st["prizes"]}
         assert expected_kinds <= found_kinds, f"Missing hero prize kinds: {expected_kinds - found_kinds}"
         for p in st["prizes"]:
             assert "rx" in p and "ry" in p and "rz" in p, f"Prize missing 3D orientation rx/ry/rz: {p}"
+        assert "speed_pct" in st["vkb"] and "sniper" in st["vkb"], f"vkb status missing speed_pct/sniper: {st['vkb']}"
+
+        # 7. /web3d/textures/ MIME table & strict path-traversal guards
+        for ext, mime in ((".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".png", "image/png"), (".webp", "image/webp")):
+            assert nm._WEB3D_MIME.get(ext) == mime, f"Missing texture MIME for {ext}"
+        for bad_tex in (
+            "/web3d/textures/../scene3d.js",
+            "/web3d/textures/..%2Fscene3d.js",
+            "/web3d/textures/..%5Cscene3d.js",
+            "/web3d/textures/sub/foo.jpg",
+            "/web3d/textures/scene3d.js",
+            "/web3d/textures/does-not-exist.jpg",
+        ):
+            code = _raw_http_status(port, bad_tex)
+            assert code in (400, 404), f"Expected 400/404 for {bad_tex}, got {code}"
+        tex_dir = ROOT / "software" / "web3d" / "textures"
+        existing_tex = [p for p in sorted(tex_dir.glob("*")) if p.is_file() and p.suffix.lower() in nm._TEXTURE_EXTS] if tex_dir.is_dir() else []
+        if existing_tex:
+            sample = existing_tex[0]
+            conn.request("GET", f"/web3d/textures/{sample.name}", headers={"Connection": "keep-alive"})
+            tresp = conn.getresponse()
+            tbody = tresp.read()
+            assert tresp.status == 200 and len(tbody) == sample.stat().st_size
+            assert tresp.getheader("Content-Type") == nm._WEB3D_MIME[sample.suffix.lower()]
+            assert "max-age=86400" in (tresp.getheader("Cache-Control") or "")
     finally:
         conn.close()
         srv.shutdown()
@@ -505,13 +571,56 @@ def test_vkb_flight_stick_trigger_and_analog_motion() -> None:
     ok5, res5 = m.trigger_primary_action("vkb")
     assert ok5 is True and res5 == "started" and m.game_mode == "PLAY"
 
-    print("[PASS] VKB flight stick trigger lifecycle, lockout, analog axes & state guards verified")
+    # 7. Multi-vendor device classification (Thrustmaster T.16000M FCS + VKB, ignores 3Dconnexion 0xBEEF)
+    assert nm.VkbWinmmPoller._classify_device(0x044F, 0xB10A) == "T.16000M FCS"
+    assert nm.VkbWinmmPoller._classify_device(0x231D, 0x0200) == "VKB EVO R"
+    assert nm.VkbWinmmPoller._classify_device(0x231D, 0x0201) == "VKB EVO L"
+    assert nm.VkbWinmmPoller._classify_device(0xBEEF, 0x0001) is None
+    assert nm.VkbWinmmPoller._shape_throttle_pct(0.0, 0.0, 65535.0) == 100
+    assert nm.VkbWinmmPoller._shape_throttle_pct(65535.0, 0.0, 65535.0) == 40
+    assert nm.VkbWinmmPoller._shape_throttle_pct(32767.5, 0.0, 65535.0) == 70
+
+    # 8. Throttle speed trim + Button 2 50% sniper precision scaling & vkb telemetry JSON
+    m.x = m.tx = 120.0
+    m.d = m.td = 100.0
+    m.apply_analog_stick(1.0, 0.0, 0.1, speed_pct=100, sniper=False)
+    dx_full = m.x - 120.0
+    m.x = m.tx = 120.0
+    m.apply_analog_stick(1.0, 0.0, 0.1, speed_pct=50, sniper=True)
+    dx_sniper = m.x - 120.0
+    assert abs(dx_sniper - dx_full * 0.25) < 1e-4, f"Expected 50% throttle * 50% sniper = 25% speed: {dx_sniper} vs {dx_full}"
+    vkb_st = m.sim_state_dict()["vkb"]
+    assert vkb_st["speed_pct"] == 50 and vkb_st["sniper"] is True
+
+    print("[PASS] Multi-vendor VKB + Thrustmaster T.16000M FCS stick, throttle trim, sniper mode & guards verified")
 
 
 def test_physical_claw_pinch_pile_and_slip() -> None:
-    # 1. Organic 16-prize pre-settled 3D compound-shape pile (no overlapping sub-spheres)
+    # 0. Verify compiled zero-dependency Rust 240 Hz physics DLL is loaded & < 2.0 ms per 120 Hz step
+    assert nm.NATIVE_PHYSICS_LOADED is True, f"Expected compiled Rust physics DLL to load, path={nm.NATIVE_PHYSICS_PATH}"
+
+    # 1. Wall-to-wall 72..78-toy 3-layer pre-settled compound pit (all 8 kinds, R=14.0..20.5, zero overlaps)
     m_pile = nm.NecroClawMachine(seed=42)
-    assert len(m_pile.prizes) == 16, f"Expected 16 pile prizes, got {len(m_pile.prizes)}"
+    assert 72 <= len(m_pile.prizes) <= 78, f"Expected 72..78 pile prizes, got {len(m_pile.prizes)}"
+    expected_kinds = {
+        "gachapon", "chrome_skull", "silk_spool", "zombie_duck",
+        "mystery_cube", "trophy", "plush_octopus", "maker_loot_box",
+    }
+    assert expected_kinds == {p.kind for p in m_pile.prizes}, f"Missing toy kinds: {expected_kinds - {p.kind for p in m_pile.prizes}}"
+    for p in m_pile.prizes:
+        assert 14.0 <= p.radius <= 20.5, f"Prize radius out of [14.0..20.5]: {p.radius}"
+        wx = nm.CLAW_OFFSET_X + p.x
+        wd = nm.CLAW_OFFSET_D + p.d
+        assert not (nm.CHUTE_WORLD_X[0] <= wx <= nm.CHUTE_WORLD_X[1] and nm.CHUTE_WORLD_Y[0] <= wd <= nm.CHUTE_WORLD_Y[1]), (
+            f"Settled prize {p.pid} leaked inside chute: ({wx:.1f}, {wd:.1f})"
+        )
+    # Verify toys press visibly near all 4 glass walls and stack multi-layer (> 118 mm)
+    assert min(nm.CLAW_OFFSET_X + p.x - p.radius for p in m_pile.prizes) < 22.0
+    assert max(nm.CLAW_OFFSET_X + p.x + p.radius for p in m_pile.prizes) > 405.0
+    assert min(nm.CLAW_OFFSET_D + p.d - p.radius for p in m_pile.prizes) < 20.0
+    assert max(nm.CLAW_OFFSET_D + p.d + p.radius for p in m_pile.prizes) > 405.0
+    assert max(p.z for p in m_pile.prizes) > 120.0, f"Expected 3-layer stack height > 120 mm, got {max(p.z for p in m_pile.prizes):.1f}"
+
     for i in range(len(m_pile.prizes)):
         p1 = m_pile.prizes[i]
         s1_list = nm._prize_world_spheres(p1)
@@ -524,6 +633,20 @@ def test_physical_claw_pinch_pile_and_slip() -> None:
                     assert d3 >= (s1[3] + s2[3] - 1.5), (
                         f"Overlapping compound pile prizes {p1.pid}({p1.kind})/{p2.pid}({p2.kind}): dist={d3:.2f}"
                     )
+
+    # Benchmark 120 Hz step time with all 75 toys + active dropping claw (< 2.0 ms/step)
+    m_bench = nm.NecroClawMachine(seed=42)
+    m_bench.x = m_bench.tx = 180.0
+    m_bench.d = m_bench.td = 165.0
+    m_bench.game_mode = "PLAY"
+    m_bench.player = "bench"
+    m_bench.turn_deadline = m_bench.sim_time + 45.0
+    m_bench.drop_active("bench")
+    t_b0 = time.perf_counter()
+    for _ in range(120):
+        m_bench.step_sim(1.0 / 120.0)
+    avg_step_ms = ((time.perf_counter() - t_b0) * 1000.0) / 120.0
+    assert avg_step_ms < 2.0, f"Expected Rust 240Hz physics < 2.0 ms per 120Hz step (75 toys), got {avg_step_ms:.3f} ms"
 
     # 2. Centered grab: StallGuard stalls e flush on prize surface, lifts > 200mm, wins mid-release!
     m_win = nm.NecroClawMachine(grip_ma=450)

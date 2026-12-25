@@ -2,8 +2,9 @@
 """Bootable Desktop 3D WebGL2/Three.js Simulator Launcher for NecroClaw by TH3D Studio.
 
 Run:
-  python software/necroclaw_sim.py                  # Full 3D Edge/Chrome app + 60 Hz HTTP API (:8088)
-  python software/necroclaw_sim.py --headless       # Headless 60 Hz API server only
+  python software/necroclaw_sim.py                  # Native NecroClaw.exe WebView2 desktop app + 120 Hz API (:8088)
+  python software/necroclaw_sim.py --browser        # Fall back to Edge/Chrome --app= window
+  python software/necroclaw_sim.py --headless       # Headless 120 Hz API server only
   python software/necroclaw_sim.py --self-test      # Exercise 3D + v1 HTTP endpoints & exit 0
   python software/necroclaw_sim.py --tk             # Legacy 2D Tkinter simulator fallback
 """
@@ -38,6 +39,15 @@ from necroclaw_machine import (
 
 DEFAULT_PORT = 8088
 SIM_HZ = 120.0
+NATIVE_DESKTOP_EXE = (
+    Path(__file__).resolve().parent.parent
+    / "app"
+    / "NecroClawDesktop"
+    / "bin"
+    / "Release"
+    / "net9.0-windows"
+    / "NecroClaw.exe"
+)
 APP_BROWSERS = (
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -103,20 +113,36 @@ def start_sim_thread(machine: NecroClawMachine, stop_event: threading.Event, hz:
     return t
 
 
-def launch_app_window(url: str) -> None:
-    """Open simulator URL in Edge/Chrome app mode, falling back to default browser."""
+def launch_app_window(
+    url: str,
+    port: int = DEFAULT_PORT,
+    force_browser: bool = False,
+) -> subprocess.Popen | None:
+    """Launch native NecroClaw.exe desktop app by default, or Edge/Chrome --app= fallback."""
+    if not force_browser and sys.platform == "win32" and NATIVE_DESKTOP_EXE.is_file():
+        try:
+            print(f"[NecroClaw Sim] Launching native desktop app: {NATIVE_DESKTOP_EXE}", flush=True)
+            return subprocess.Popen(
+                [str(NATIVE_DESKTOP_EXE), "--port", str(port), "--url", url],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            print(f"[NecroClaw Sim] Native desktop app failed to start ({exc}); falling back to browser.", flush=True)
+
     for exe in APP_BROWSERS:
         if os.path.isfile(exe):
             try:
                 subprocess.Popen(
-                    [exe, f"--app={url}", "--window-size=1440,900"],
+                    [exe, f"--app={url}", "--window-size=1600,960"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-                return
+                return None
             except OSError:
                 continue
     webbrowser.open(url)
+    return None
 
 
 def _http_get(url: str, timeout: float = 5.0) -> tuple[int, str, bytes]:
@@ -189,7 +215,7 @@ def run_self_test(api_key: str = "") -> int:
         assert isinstance(state["prizes"], list) and len(state["prizes"]) > 0
         expected_kinds = {"gachapon", "chrome_skull", "silk_spool", "zombie_duck", "mystery_cube", "trophy"}
         got_kinds = {p["kind"] for p in state["prizes"]}
-        assert got_kinds == expected_kinds, f"Unexpected prize kinds: {got_kinds}"
+        assert expected_kinds.issubset(got_kinds), f"Missing expected prize kinds: {expected_kinds - got_kinds}"
         for k in ("z", "rx", "ry", "rz"):
             assert k in state["prizes"][0], f"prize missing {k}"
 
@@ -439,7 +465,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="NecroClaw Full 3D Desktop Simulator Launcher")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"HTTP REST API port (default {DEFAULT_PORT})")
     ap.add_argument("--api-key", default="", help="Optional API key to enforce on external POST routes")
-    ap.add_argument("--headless", action="store_true", help="Run 60 Hz sim + HTTP server without opening a browser window")
+    ap.add_argument("--headless", action="store_true", help="Run 120 Hz sim + HTTP server without opening a GUI window")
+    ap.add_argument("--browser", action="store_true", help="Fall back to Edge/Chrome --app= window instead of native NecroClaw.exe")
     ap.add_argument("--self-test", action="store_true", help="Run automated HTTP smoke checks against 3D + v1 routes and exit 0")
     ap.add_argument("--tk", action="store_true", help="Launch legacy 2D Tkinter simulator fallback")
     args = ap.parse_args()
@@ -475,8 +502,10 @@ def main() -> int:
             while not stop_event.is_set():
                 stop_event.wait(0.25)
         else:
-            launch_app_window(sim_url)
+            native_proc = launch_app_window(sim_url, port=port, force_browser=args.browser)
             while not stop_event.is_set():
+                if native_proc is not None and native_proc.poll() is not None:
+                    break
                 stop_event.wait(0.25)
     except KeyboardInterrupt:
         pass

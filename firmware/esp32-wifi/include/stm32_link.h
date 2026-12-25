@@ -14,8 +14,9 @@ struct Stm32Status {
   bool stop_z = false;
   bool fil = false;
   bool muted = false;
+  bool arcade_hold = false;
   uint16_t grip_ma = 450;
-  float drop_mm = 180.0f;
+  float drop_mm = 216.0f;
   char phase[16] = "IDLE";
   bool online = false;
   uint32_t last_rx_ms = 0;
@@ -36,10 +37,11 @@ class Stm32Link {
   void sendHome();
   void sendGoto(float x, float d);
   void sendStep(float dx, float dd);
+  void sendVel(float vx_mm_s, float vd_mm_s);
   void sendDrop();
   void sendEstop();
   void sendDisarm();
-  void sendConfig(float drop_mm, uint16_t grip_ma, float step_mm, bool mute);
+  void sendConfig(float drop_mm, uint16_t grip_ma, float step_mm, bool mute, bool arcade_hold = false);
   void sendHud(const char* mode, const char* player, uint8_t q_len,
                uint8_t time_left, uint8_t time_total, const char* ip);
 

@@ -29,10 +29,16 @@ void Stm32Link::sendStep(float dx, float dd) {
   sendRaw(buf);
 }
 
-void Stm32Link::sendConfig(float drop_mm, uint16_t grip_ma, float step_mm, bool mute) {
-  char buf[96];
-  snprintf(buf, sizeof(buf), "CFG DROP=%.1f GRIP=%u STEP=%.1f MUTE=%d",
-           drop_mm, static_cast<unsigned>(grip_ma), step_mm, mute ? 1 : 0);
+void Stm32Link::sendVel(float vx_mm_s, float vd_mm_s) {
+  char buf[48];
+  snprintf(buf, sizeof(buf), "VEL %.1f %.1f", vx_mm_s, vd_mm_s);
+  sendRaw(buf);
+}
+
+void Stm32Link::sendConfig(float drop_mm, uint16_t grip_ma, float step_mm, bool mute, bool arcade_hold) {
+  char buf[112];
+  snprintf(buf, sizeof(buf), "CFG DROP=%.1f GRIP=%u STEP=%.1f MUTE=%d ARCADE=%d",
+           drop_mm, static_cast<unsigned>(grip_ma), step_mm, mute ? 1 : 0, arcade_hold ? 1 : 0);
   sendRaw(buf);
 }
 
@@ -90,6 +96,7 @@ void Stm32Link::handleLine(char* line) {
     parseKv(a, "STOPZ", v, sizeof(v));   if (v[0]) st_.stop_z = atoi(v) != 0;
     parseKv(a, "FIL", v, sizeof(v));     if (v[0]) st_.fil = atoi(v) != 0;
     parseKv(a, "MUTE", v, sizeof(v));    if (v[0]) st_.muted = atoi(v) != 0;
+    parseKv(a, "ARCADE", v, sizeof(v));  if (v[0]) st_.arcade_hold = atoi(v) != 0;
     parseKv(a, "GRIP", v, sizeof(v));    if (v[0]) st_.grip_ma = static_cast<uint16_t>(atoi(v));
     parseKv(a, "DROP", v, sizeof(v));    if (v[0]) st_.drop_mm = strtof(v, nullptr);
     parseKv(a, "PHASE", v, sizeof(v));   if (v[0]) { strncpy(st_.phase, v, sizeof(st_.phase) - 1); st_.phase[sizeof(st_.phase) - 1] = '\0'; }
