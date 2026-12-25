@@ -15,7 +15,7 @@ A desktop claw machine that a livestream audience controls from chat. Viewers st
 | Claw travel | 246 mm left/right, 255 mm front/back, 195 mm down |
 | Claw | 3 linked fingers, motor and lead screw drive |
 | Prizes | Soft, light, up to about 45 mm thick. Start under 100 g |
-| Motion | 6 Ender 3 stepper motors on 4 drivers |
+| Motion | 5 Ender 3 stepper motors on 4 drivers |
 | Controller | TH3D EZBoard V2 over USB, driven by a Python script |
 | Chat | Twitch, no login or token needed |
 | New parts | About $290, before tax and shipping |
@@ -48,7 +48,7 @@ Collect mailing addresses by private message or a form. Never ask for them in ch
 - **Even grip.** One nut carrier moves all three fingers through matching links. Three posts keep it straight.
 - **Grip you can set.** The motor current is the grip strength: `GRIP_MA` in the controller. The motor stalls gently on the prize.
 - **Scooped fingertips** 20 mm wide get under a prize. Wrap them in grippy tape or heat-shrink.
-- **Steady hang.** The motor's weight keeps two hoist belts tight, which limits twisting and swinging.
+- **Steady hang.** It hangs on two belts, and the motor's weight keeps them tight. That limits twisting and swinging.
 
 ![Claw in play](images/claw-in-play.png)
 
@@ -73,8 +73,14 @@ All 13 pieces are used at their original length. Four of them need drilled holes
 |---|---|---|---|
 | Left/right | 1 | X | Far left |
 | Front/back | 2 in parallel | Z | Front |
-| Hoist | 2 in parallel, mirrored | Y | Claw fully up |
+| Hoist | 1 | Y | Claw fully up |
 | Claw | 1 | E | None, it closes and opens against stops |
+
+### The hoist
+
+![Hoist](images/hoist-detail.png)
+
+One motor winds both hoist belts on a single spool, so they can't get out of step. A bearing in the outrigger supports the far end of the spool.
 
 ## Parts
 
@@ -82,14 +88,14 @@ All 13 pieces are used at their original length. Four of them need drilled holes
 
 | Part | Qty | Notes |
 |---|---|---|
-| 42-34 stepper motors | 6 | X/Y motors for travel, Z motors for hoist and claw |
+| 42-34 stepper motors | 5 | X/Y motors for travel, Z motors for hoist and claw |
 | V-slot wheels | 9 | |
 | GT2 pulleys | 3 | Already on the X/Y motors. A printable one is included |
 | T8 lead screw, nut, 5 to 8 mm coupler | 1 set | Cut the screw to 54 mm |
 | Endstop switches | 4 | |
 | Ender 3 **Pro** 24V power supply | 1 | Slim type. Keep its cover, AC inlet and switch fitted |
 | M5x45 screws | 16 | The ones that held the uprights |
-| M5x16 to M5x25 screws and nuts | 12 | Wheels and idlers |
+| M5x16 to M5x25 screws and nuts | 13 | Wheels, idlers and spool. The spool needs M5x16 |
 | M5x8 or M5x10 screws with T-nuts | about 95 | Brackets. Count what you salvage |
 
 ### From [TH3D](https://th3dstudio.com/shop/)
@@ -100,12 +106,11 @@ Prices seen on 24 December 2026.
 |---|---|---|
 | [EZBoard V2](https://th3dstudio.com/product/ezboard-v2/) | 1 | $109.99 |
 | [K1 MAX Tough Panel Lid](https://th3dstudio.com/product/k1-max-tough-panel-lid-glass-panel-replacement-clear-and-durable-acrylic-panel/) (windows) | 3 | $74.97 |
-| [F695-2RS bearing](https://th3dstudio.com/product/f695-2rs-bearings-5x13x4mm-ball-bearing-f695-double-rubber-sealed-shielded/) | 6 | $17.94 |
+| [F695-2RS bearing](https://th3dstudio.com/product/f695-2rs-bearings-5x13x4mm-ball-bearing-f695-double-rubber-sealed-shielded/) | 7 | $20.93 |
 | [M3/M4/M5 T-nut assortment](https://th3dstudio.com/product/3d-printer-m3-m4-m5-t-nut-300-piece-assortment/) | 1 | $10.99 |
 | [6 mm GT2 belt](https://th3dstudio.com/product/tough-belt-rubber-fiber-reinforced-2gt-belt/), per meter | 4 | $9.96 |
-| [Dual motor adapter](https://th3dstudio.com/product/dual-z-stepper-motor-adapter-w-cable/) (hoist) | 1 | $7.99 |
 | Filament, 1 kg | 3 | about $60 |
-| **Total** | | **about $292** |
+| **Total** | | **about $287** |
 
 ### You supply
 
@@ -172,7 +177,7 @@ These are placeholders in the CAD, with no mounting holes yet:
 | Folder | Contents |
 |---|---|
 | [`cad/`](cad) | Fusion file (`.f3d`) with working slider joints, and STEP |
-| [`stl/`](stl) | 30 printable parts, in millimeters |
+| [`stl/`](stl) | 31 printable parts, in millimeters |
 | [`software/`](software) | Chat controller and its tests |
 | [`firmware/`](firmware) | Marlin settings |
 | [`docs/`](docs) | Build guide and print list |
