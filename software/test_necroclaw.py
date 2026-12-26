@@ -58,7 +58,35 @@ def test_stls() -> None:
     assert (STL_DIR / "carriage-belt-clamp.stl").exists()
     assert (STL_DIR / "esp32-holder.stl").exists()
     assert (STL_DIR / "lcd-12864-mount.stl").exists()
-    print("[PASS] All 34 STLs watertight, manifold, flat on Z=0, and properly oriented")
+
+    # Verify B-Rep rounded machine STLs have smooth intermediate fillet dihedral angles (10° < angle < 80°)
+    rounded_targets = (
+        "carriage.stl",
+        "trolley-left.stl",
+        "claw-yoke.stl",
+        "claw-finger.stl",
+        "prize-chute.stl",
+        "hoist-spool.stl",
+        "esp32-holder.stl",
+    )
+    for rname in rounded_targets:
+        rm = trimesh.load(STL_DIR / rname, force="mesh")
+        ang_deg = [math.degrees(float(a)) for a in rm.face_adjacency_angles]
+        inter = sum(1 for a in ang_deg if 10.0 < a < 80.0)
+        assert inter >= 20, f"Expected smooth fillet dihedral angles (10°..80°) on {rname}, found only {inter}"
+
+    # Verify all 10 printable toy STLs in stl/toys/ (keeping top-level stl/*.stl strictly at 34)
+    toy_dir = STL_DIR / "toys"
+    toy_stls = sorted(toy_dir.glob("toy-*.stl"))
+    assert len(toy_stls) == 10, f"Expected 10 printable toy STLs in stl/toys/, found {len(toy_stls)}"
+    for tp in toy_stls:
+        tm = trimesh.load(tp, force="mesh")
+        assert tm.is_watertight, f"stl/toys/{tp.name} is not watertight!"
+        assert abs(float(tm.bounds[0, 2])) < 0.01, f"stl/toys/{tp.name} minZ={tm.bounds[0,2]:.3f} != 0"
+        tparts = tm.split(only_watertight=False)
+        assert len(tparts) == 1, f"stl/toys/{tp.name} has {len(tparts)} shells (expected 1)!"
+
+    print("[PASS] All 34 rounded machine STLs + 10 printable toy STLs watertight, manifold, flat on Z=0 & filleted")
 
 
 def test_keepout_geometry() -> None:
@@ -454,7 +482,7 @@ def test_step_registration_and_kinematics() -> None:
         assert hoist_twin["spool_outer_min_mm"] == 12.8
 
         # 6. Drivetrain radians & showcase hero prizes (kind + rx, ry, rz) in sim_state
-        for k in ("spool_rad", "pulley_x_rad", "pulley_d_rad", "wheel_x_rad", "wheel_d_rad", "screw_rad", "boot_id", "vx", "vd", "vy", "ve"):
+        for k in ("spool_rad", "pulley_x_rad", "pulley_d_rad", "wheel_x_rad", "wheel_d_rad", "screw_rad", "boot_id", "vx", "vd", "vy", "claw_vy", "ve"):
             assert k in st, f"sim_state missing {k}"
         # Keep-alive GET /api/v1/sim_state must be sub-5ms (TCP_NODELAY + cached LCD b64)
         t0 = time.perf_counter()
@@ -517,6 +545,26 @@ def test_step_registration_and_kinematics() -> None:
             assert tresp.status == 200 and len(tbody) == sample.stat().st_size
             assert tresp.getheader("Content-Type") == nm._WEB3D_MIME[sample.suffix.lower()]
             assert "max-age=86400" in (tresp.getheader("Cache-Control") or "")
+
+        # 8. Printable toy STLs in manifest["toy_stls"] & GET /api/v1/toy_stl/<name> + traversal rejection
+        toy_stls_meta = manifest.get("toy_stls", {})
+        assert len(toy_stls_meta) == 10, f"Expected 10 manifest toy_stls, got {len(toy_stls_meta)}"
+        for tname, tmeta in toy_stls_meta.items():
+            assert tmeta.get("url") == f"/api/v1/toy_stl/{tname}"
+            assert (STL_DIR / "toys" / tname).is_file(), f"Manifest toy STL missing: {tname}"
+            tb = get_keepalive(f"/api/v1/toy_stl/{tname}")
+            assert len(tb) > 84
+            ttri = struct.unpack_from("<I", tb, 80)[0]
+            assert ttri > 0 and len(tb) == 84 + 50 * ttri, f"Invalid binary toy STL length for {tname}"
+        for bad_toy in (
+            "/api/v1/toy_stl/../README.md",
+            "/api/v1/toy_stl/..%2FREADME.md",
+            "/api/v1/toy_stl/..%5CREADME.md",
+            "/api/v1/toy_stl/claw-cage.stl",
+            "/api/v1/toy_stl/toy-does-not-exist.stl",
+        ):
+            code = _raw_http_status(port, bad_toy)
+            assert code in (400, 404), f"Expected 400/404 for {bad_toy}, got {code}"
     finally:
         conn.close()
         srv.shutdown()
@@ -599,7 +647,7 @@ def test_physical_claw_pinch_pile_and_slip() -> None:
     # 0. Verify compiled zero-dependency Rust 240 Hz physics DLL is loaded & < 2.0 ms per 120 Hz step
     assert nm.NATIVE_PHYSICS_LOADED is True, f"Expected compiled Rust physics DLL to load, path={nm.NATIVE_PHYSICS_PATH}"
 
-    # 1. Wall-to-wall 72..78-toy 3-layer pre-settled compound pit (all 8 kinds, R=14.0..20.5, zero overlaps)
+    # 1. Wall-to-wall 72..78-toy 3-layer pre-settled compound pit (all 8 kinds, +15% R=16.0..23.8, zero overlaps)
     m_pile = nm.NecroClawMachine(seed=42)
     assert 72 <= len(m_pile.prizes) <= 78, f"Expected 72..78 pile prizes, got {len(m_pile.prizes)}"
     expected_kinds = {
@@ -608,18 +656,18 @@ def test_physical_claw_pinch_pile_and_slip() -> None:
     }
     assert expected_kinds == {p.kind for p in m_pile.prizes}, f"Missing toy kinds: {expected_kinds - {p.kind for p in m_pile.prizes}}"
     for p in m_pile.prizes:
-        assert 14.0 <= p.radius <= 20.5, f"Prize radius out of [14.0..20.5]: {p.radius}"
+        assert 16.0 <= p.radius <= 23.8, f"Prize radius out of [16.0..23.8]: {p.radius}"
         wx = nm.CLAW_OFFSET_X + p.x
         wd = nm.CLAW_OFFSET_D + p.d
         assert not (nm.CHUTE_WORLD_X[0] <= wx <= nm.CHUTE_WORLD_X[1] and nm.CHUTE_WORLD_Y[0] <= wd <= nm.CHUTE_WORLD_Y[1]), (
             f"Settled prize {p.pid} leaked inside chute: ({wx:.1f}, {wd:.1f})"
         )
-    # Verify toys press visibly near all 4 glass walls and stack multi-layer (> 118 mm)
+    # Verify toys press visibly near all 4 glass walls and stack multi-layer (> 125 mm)
     assert min(nm.CLAW_OFFSET_X + p.x - p.radius for p in m_pile.prizes) < 22.0
     assert max(nm.CLAW_OFFSET_X + p.x + p.radius for p in m_pile.prizes) > 405.0
     assert min(nm.CLAW_OFFSET_D + p.d - p.radius for p in m_pile.prizes) < 20.0
     assert max(nm.CLAW_OFFSET_D + p.d + p.radius for p in m_pile.prizes) > 405.0
-    assert max(p.z for p in m_pile.prizes) > 120.0, f"Expected 3-layer stack height > 120 mm, got {max(p.z for p in m_pile.prizes):.1f}"
+    assert max(p.z for p in m_pile.prizes) > 125.0, f"Expected 3-layer stack height > 125 mm, got {max(p.z for p in m_pile.prizes):.1f}"
 
     for i in range(len(m_pile.prizes)):
         p1 = m_pile.prizes[i]

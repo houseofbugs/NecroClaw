@@ -1749,7 +1749,9 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
   cableMesh.frustumCulled = false;
   frameGroup.add(cableMesh);
 
-  let lastCableKey = "";
+  let lastCableZ = NaN;
+  let lastCableSx = NaN;
+  let lastCableSd = NaN;
   const _vA = new THREE.Vector3();
   const _vB = new THREE.Vector3();
   const _vDir = new THREE.Vector3();
@@ -1804,11 +1806,9 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
     }
     mesh.visible = true;
 
-    // Physical slack bow: 0 when taut (beltSlack -> 0), smoothly bowing +X up to 16 mm when slack
-    const bowMag = beltSlack <= 0.05
-      ? 0.0
-      : Math.min(16.0, Math.sqrt(Math.max(0.0, chordLen * beltSlack) * 0.25) * Math.min(1.0, beltSlack / 2.0));
-    const bowD = bowMag * 0.22 * dFlareSign;
+    // Smooth deadbanded physical slack bow (zero hair-trigger twitching near 0)
+    const bowMag = beltSlack <= 0.85 ? 0.0 : 12.5 * smoothstepLocal(0.85, 13.5, beltSlack);
+    const bowD = bowMag * 0.20 * dFlareSign;
 
     const segs = ribbon.segs;
     for (let i = 0; i <= segs; i++) {
@@ -1880,8 +1880,9 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
       const inPosY = cy - ny * ht + wy * hw;
       const inPosZ = cz - nz * ht + wz * hw;
 
-      // Yoke-locked UVs: u = distFromYoke / 64.0 starting at 0 on the yoke clamp!
-      const u = _hoistDist[i] / 64.0;
+      // Yoke-locked UVs at t=0, smooth spool payout continuity during slack at t=1
+      const t = i / segs;
+      const u = (_hoistDist[i] + beltSlack * (t * t)) / 64.0;
 
       // Face 0: +N_out outer neoprene back (V in [0.58..0.98])
       posArr[pOff++] = outPosX; posArr[pOff++] = outPosY; posArr[pOff++] = outPosZ;
@@ -1934,7 +1935,8 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
     _cCtrl1.set(startLocal.x + 28, startLocal.y + 18 + sagOut * 0.5, startLocal.z - spanZ * 0.25);
     _cCtrl2.set(endLocal.x + 18, endLocal.y + 26 + sagOut * 0.8, endLocal.z + spanZ * 0.28);
 
-    const coils = Math.max(8, Math.min(18, Math.round(spanZ / 16)));
+    const COILS = 13.5;
+    const stretch = Math.max(0.0, Math.min(1.0, (spanZ - 110.0) / 230.0));
     for (let i = 0; i <= CABLE_SEG_T; i++) {
       const t = i / CABLE_SEG_T;
       _cSpine.getPoint(t, _cBase);
@@ -1945,8 +1947,8 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
       _cBi.crossVectors(_cTan, _cNorm).normalize();
 
       const env = Math.sin(Math.PI * t);
-      const rCoil = 1.5 + 4.8 * env;
-      const angle = t * coils * Math.PI * 2;
+      const rCoil = 1.35 + (5.1 - 1.45 * stretch) * env;
+      const angle = t * COILS * Math.PI * 2;
       const ca = Math.cos(angle) * rCoil;
       const sa = Math.sin(angle) * rCoil;
       _cCenterPts[i * 3]     = _cBase.x + _cNorm.x * ca + _cBi.x * sa;
@@ -2074,11 +2076,17 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
     updateHoistStrap(hoistBeltR, hoistRibbonR, yokeTabR, spoolExitR, beltSlack, 1.0);
 
     // 7. Dynamic coiled motor cable — rigidly translated with (clawWorldX, clawWorldD)
-    // so horizontal X/D claw motion triggers ZERO geometry updates!
+    // so horizontal X/D claw motion triggers ZERO geometry updates or GC allocations!
     cableMesh.position.set(clawWorldX, clawWorldD, 0);
-    const cableKey = `${Math.round(yokeTopZ * 2)},${Math.round(swingX * 3)},${Math.round(swingD * 3)}`;
-    if (cableKey !== lastCableKey) {
-      lastCableKey = cableKey;
+    if (
+      !Number.isFinite(lastCableZ) ||
+      Math.abs(yokeTopZ - lastCableZ) > 1e-3 ||
+      Math.abs(swingX - lastCableSx) > 1e-3 ||
+      Math.abs(swingD - lastCableSd) > 1e-3
+    ) {
+      lastCableZ = yokeTopZ;
+      lastCableSx = swingX;
+      lastCableSd = swingD;
       const startLocal = _vA.set(26.0, 30.0, 528.0);
       _cEndOff.copy(clawMotorJstLocalAnchor).applyQuaternion(_quatSwing);
       const endLocal = _vB.set(_cEndOff.x, _cEndOff.y, yokeTopZ + _cEndOff.z);
@@ -2124,8 +2132,145 @@ export function buildHardwareTwin({ THREE, manifest = null, pbr = null, groups =
 }
 
 // ---------------------------------------------------------------------------
-// 9. 6 Showcase Ray-Tracing Hero Prizes (NO InstancedMesh, physical materials)
+// 9. Batched 8-Kind Showcase Hero Prizes (NO InstancedMesh, cached unit-r
+//    merged BufferGeometries & shared materials -> 2-5 regular meshes per toy)
 // ---------------------------------------------------------------------------
+const _prizeGeomCacheByThree = new WeakMap();
+const _prizeMatCacheByPbr = new WeakMap();
+const _prizeMatCacheFallback = new Map();
+
+function getPrizeGeomCache(THREE) {
+  let cache = _prizeGeomCacheByThree.get(THREE);
+  if (!cache) {
+    cache = new Map();
+    _prizeGeomCacheByThree.set(THREE, cache);
+  }
+  return cache;
+}
+
+function getPrizeMatCache(pbr) {
+  if (!pbr) return _prizeMatCacheFallback;
+  let cache = _prizeMatCacheByPbr.get(pbr);
+  if (!cache) {
+    cache = new Map();
+    _prizeMatCacheByPbr.set(pbr, cache);
+  }
+  return cache;
+}
+
+function getCachedMaterial(cache, key, factory) {
+  let mat = cache.get(key);
+  if (!mat) {
+    mat = factory();
+    cache.set(key, mat);
+  }
+  return mat;
+}
+
+function makeTransformMatrix(THREE, pos = null, rot = null, scale = null) {
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const vPos = pos ? new THREE.Vector3(pos[0], pos[1], pos[2]) : new THREE.Vector3(0, 0, 0);
+  const vScale = scale ? new THREE.Vector3(scale[0], scale[1], scale[2]) : new THREE.Vector3(1, 1, 1);
+  if (rot) {
+    q.setFromEuler(new THREE.Euler(rot[0], rot[1], rot[2], "XYZ"));
+  }
+  return m.compose(vPos, q, vScale);
+}
+
+/**
+ * Zero-dependency static BufferGeometry merger.
+ * Applies each item's local Matrix4 to `position` and its normalMatrix to `normal`,
+ * preserves `uv` and `index` (handling both indexed and non-indexed inputs), and
+ * disposes temporary source primitives when `item.keep !== true`.
+ */
+function mergeStaticGeometries(THREE, items) {
+  let totalVerts = 0;
+  let totalIndices = 0;
+  const prepared = [];
+
+  for (const raw of items) {
+    const geom = raw.geom;
+    if (!geom) continue;
+    const posAttr = geom.attributes.position;
+    if (!posAttr || posAttr.count === 0) continue;
+    if (!geom.attributes.normal) geom.computeVertexNormals();
+    const normAttr = geom.attributes.normal;
+    const uvAttr = geom.attributes.uv || null;
+    const idxAttr = geom.index || null;
+    const mat = raw.matrix
+      ? raw.matrix
+      : makeTransformMatrix(THREE, raw.pos || null, raw.rot || null, raw.scale || null);
+    const normalMat = new THREE.Matrix3().getNormalMatrix(mat);
+    const vCount = posAttr.count;
+    const iCount = idxAttr ? idxAttr.count : vCount;
+    prepared.push({ geom, posAttr, normAttr, uvAttr, idxAttr, mat, normalMat, vCount, iCount, keep: raw.keep });
+    totalVerts += vCount;
+    totalIndices += iCount;
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const indices = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
+
+  const v = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  let vOffset = 0;
+  let iOffset = 0;
+
+  for (const item of prepared) {
+    const { posAttr, normAttr, uvAttr, idxAttr, mat, normalMat, vCount, iCount } = item;
+    for (let i = 0; i < vCount; i++) {
+      const dst3 = (vOffset + i) * 3;
+      const dst2 = (vOffset + i) * 2;
+      v.fromBufferAttribute(posAttr, i).applyMatrix4(mat);
+      positions[dst3] = v.x;
+      positions[dst3 + 1] = v.y;
+      positions[dst3 + 2] = v.z;
+
+      n.fromBufferAttribute(normAttr, i).applyMatrix3(normalMat);
+      const nLen = n.length();
+      if (nLen > 1e-6) n.divideScalar(nLen);
+      else n.set(0, 0, 1);
+      normals[dst3] = n.x;
+      normals[dst3 + 1] = n.y;
+      normals[dst3 + 2] = n.z;
+
+      if (uvAttr) {
+        uvs[dst2] = uvAttr.getX(i);
+        uvs[dst2 + 1] = uvAttr.getY(i);
+      } else {
+        uvs[dst2] = 0;
+        uvs[dst2 + 1] = 0;
+      }
+    }
+
+    if (idxAttr) {
+      for (let i = 0; i < iCount; i++) {
+        indices[iOffset + i] = idxAttr.getX(i) + vOffset;
+      }
+    } else {
+      for (let i = 0; i < iCount; i++) {
+        indices[iOffset + i] = vOffset + i;
+      }
+    }
+
+    vOffset += vCount;
+    iOffset += iCount;
+    if (!item.keep) item.geom.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
+}
+
 function makePrizeBaseMaterial(THREE, colorHex, opts = {}) {
   return new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(colorHex),
@@ -2137,299 +2282,300 @@ function makePrizeBaseMaterial(THREE, colorHex, opts = {}) {
   });
 }
 
+function addPartMesh(THREE, parent, geom, mat, cast = true, receive = true) {
+  const m = new THREE.Mesh(geom, mat);
+  m.castShadow = cast;
+  m.receiveShadow = receive;
+  parent.add(m);
+  return m;
+}
+
+function getGachaponGeoms(THREE) {
+  const cache = getPrizeGeomCache(THREE);
+  if (cache.has("gachapon")) return cache.get("gachapon");
+
+  const botSphere = new THREE.SphereGeometry(1.0, 28, 16, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
+  botSphere.rotateX(Math.PI / 2);
+  const trayCyl = new THREE.CylinderGeometry(0.90, 0.90, 0.085, 24);
+  trayCyl.rotateX(Math.PI / 2);
+  const bot = mergeStaticGeometries(THREE, [
+    { geom: botSphere },
+    { geom: trayCyl, pos: [0, 0, -0.055] },
+  ]);
+
+  const rim = mergeStaticGeometries(THREE, [
+    { geom: new THREE.TorusGeometry(0.99, 0.064, 10, 28) },
+  ]);
+
+  const core = mergeStaticGeometries(THREE, [
+    { geom: new THREE.OctahedronGeometry(0.34, 0), pos: [0, 0, 0.30], rot: [0.5, 0.7, 0.2] },
+  ]);
+
+  const coreGem = mergeStaticGeometries(THREE, [
+    { geom: new THREE.SphereGeometry(0.15, 14, 10), pos: [0, -0.22, 0.30] },
+  ]);
+
+  const topSphere = new THREE.SphereGeometry(1.0, 30, 18, 0, Math.PI * 2, 0, Math.PI / 2);
+  topSphere.rotateX(Math.PI / 2);
+  const dome = mergeStaticGeometries(THREE, [{ geom: topSphere }]);
+
+  const entry = { bot, rim, core, coreGem, dome };
+  cache.set("gachapon", entry);
+  return entry;
+}
+
 function buildGachapon(THREE, r, accentColor, pbr = null) {
   const g = new THREE.Group();
   g.name = "prize_gachapon";
+  const geoms = getGachaponGeoms(THREE);
+  const matCache = getPrizeMatCache(pbr);
+  const colorKey = String(accentColor || "#ff55aa").toLowerCase();
 
-  // Glossy colored bottom hemisphere
-  const botMat = makePrizeBaseMaterial(THREE, accentColor, { metalness: 0.10, roughness: 0.16, clearcoat: 1.0, clearcoatRoughness: 0.06 });
-  const botGeo = new THREE.SphereGeometry(r, 28, 16, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
-  botGeo.rotateX(Math.PI / 2); // align pole to CAD +Z
-  const bot = new THREE.Mesh(botGeo, botMat);
-  bot.castShadow = true;
-  bot.receiveShadow = true;
-  g.add(bot);
-
-  // Inner dark tray cap inside lower shell so dome looks hollow
-  const tray = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.90, r * 0.90, 1.5, 24).rotateX(Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x1e2228, roughness: 0.45, metalness: 0.25 }));
-  tray.position.z = -1.0;
-  g.add(tray);
-
-  // Metallic snap rim equator ring
-  const rim = new THREE.Mesh(
-    new THREE.TorusGeometry(r * 0.99, 1.15, 10, 28),
-    new THREE.MeshPhysicalMaterial({ color: 0xe0e6ec, metalness: 0.95, roughness: 0.14 }),
-  );
-  rim.castShadow = true;
-  g.add(rim);
-
-  // Metallic gold/emerald mini skull-star treasure core visible INSIDE the clear acrylic dome!
-  const goldMat = new THREE.MeshPhysicalMaterial({ color: 0xffc83d, metalness: 1.0, roughness: 0.10, envMapIntensity: 1.65 });
-  const core = new THREE.Mesh(new THREE.OctahedronGeometry(r * 0.34, 0), goldMat);
-  core.position.z = r * 0.30;
-  core.rotation.set(0.5, 0.7, 0.2);
-  g.add(core);
-  const coreGem = new THREE.Mesh(
-    new THREE.SphereGeometry(r * 0.15, 14, 10),
-    new THREE.MeshStandardMaterial({ color: 0x39ff6a, emissive: 0x39ff6a, emissiveIntensity: 3.2, roughness: 0.2 }),
-  );
-  coreGem.position.set(0, -r * 0.22, r * 0.30);
-  g.add(coreGem);
-
-  // Physical transmissive clear acrylic top dome (opacity: 1.0 required for real refraction!)
-  const domeMat = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
-    ior: 1.50,
-    transmission: 0.92,
-    thickness: 2.2,
-    roughness: 0.04,
-    metalness: 0.0,
-    opacity: 1.0,
-    transparent: true,
-    attenuationColor: new THREE.Color(0xdcf6ff),
-    attenuationDistance: 40.0,
-    envMapIntensity: 1.85,
+  const botMat = getCachedMaterial(matCache, `gachapon:bot:${colorKey}`, () =>
+    makePrizeBaseMaterial(THREE, colorKey, { metalness: 0.10, roughness: 0.16, clearcoat: 1.0, clearcoatRoughness: 0.06 }));
+  const rimMat = getCachedMaterial(matCache, "gachapon:rim", () =>
+    new THREE.MeshPhysicalMaterial({ color: 0xe0e6ec, metalness: 0.95, roughness: 0.14 }));
+  const goldMat = getCachedMaterial(matCache, "gachapon:gold", () =>
+    new THREE.MeshPhysicalMaterial({ color: 0xffc83d, metalness: 1.0, roughness: 0.10, envMapIntensity: 1.65 }));
+  const gemMat = getCachedMaterial(matCache, "gachapon:gem", () =>
+    new THREE.MeshStandardMaterial({ color: 0x39ff6a, emissive: 0x39ff6a, emissiveIntensity: 3.2, roughness: 0.2 }));
+  const domeMat = getCachedMaterial(matCache, "gachapon:dome", () => {
+    const dm = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      ior: 1.50,
+      transmission: 0.92,
+      thickness: 2.2,
+      roughness: 0.04,
+      metalness: 0.0,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      opacity: 1.0,
+      transparent: true,
+      attenuationColor: new THREE.Color(0xdcf6ff),
+      attenuationDistance: 40.0,
+      envMapIntensity: 1.85,
+    });
+    pbr?.registerTransmissiveMaterial?.(dm, { rtxTransmission: 0.90, fastOpacity: 0.28, pathTraceOnly: true });
+    return dm;
   });
-  pbr?.registerTransmissiveMaterial?.(domeMat, { rtxTransmission: 0.90, fastOpacity: 0.24 });
-  const topGeo = new THREE.SphereGeometry(r, 30, 18, 0, Math.PI * 2, 0, Math.PI / 2);
-  topGeo.rotateX(Math.PI / 2);
-  const top = new THREE.Mesh(topGeo, domeMat);
-  top.castShadow = true;
-  g.add(top);
 
+  addPartMesh(THREE, g, geoms.bot, botMat, true, true);
+  addPartMesh(THREE, g, geoms.rim, rimMat, true, false);
+  addPartMesh(THREE, g, geoms.core, goldMat, false, false);
+  addPartMesh(THREE, g, geoms.coreGem, gemMat, false, false);
+  addPartMesh(THREE, g, geoms.dome, domeMat, true, false);
+  g.scale.setScalar(r);
   return g;
 }
 
-function buildChromeSkull(THREE, r, accentColor) {
+function getChromeSkullGeoms(THREE) {
+  const cache = getPrizeGeomCache(THREE);
+  if (cache.has("chrome_skull")) return cache.get("chrome_skull");
+
+  const metalItems = [
+    { geom: new THREE.SphereGeometry(0.78, 28, 22), pos: [0, 0, 0.14], scale: [0.92, 1.04, 0.98] },
+    { geom: new THREE.BoxGeometry(0.92, 0.85, 0.72), pos: [0, -0.24, -0.42] },
+    { geom: new THREE.SphereGeometry(0.34, 16, 12), pos: [-0.44, -0.24, -0.18] },
+    { geom: new THREE.SphereGeometry(0.34, 16, 12), pos: [0.44, -0.24, -0.18] },
+  ];
+  for (let i = -1.5; i <= 1.5; i += 1) {
+    metalItems.push({ geom: new THREE.BoxGeometry(0.16, 0.18, 0.28), pos: [i * 0.20, -0.62, -0.68] });
+  }
+  const metal = mergeStaticGeometries(THREE, metalItems);
+
+  const noseGeo = new THREE.ConeGeometry(0.14, 0.28, 3);
+  noseGeo.rotateX(Math.PI);
+  const dark = mergeStaticGeometries(THREE, [
+    { geom: new THREE.SphereGeometry(0.24, 16, 12), pos: [-0.31, -0.62, 0.08], scale: [1, 0.55, 1] },
+    { geom: new THREE.SphereGeometry(0.24, 16, 12), pos: [0.31, -0.62, 0.08], scale: [1, 0.55, 1] },
+    { geom: noseGeo, pos: [0, -0.69, -0.18] },
+  ]);
+
+  const eyes = mergeStaticGeometries(THREE, [
+    { geom: new THREE.SphereGeometry(0.14, 14, 10), pos: [-0.31, -0.72, 0.08] },
+    { geom: new THREE.SphereGeometry(0.14, 14, 10), pos: [0.31, -0.72, 0.08] },
+  ]);
+
+  const entry = { metal, dark, eyes };
+  cache.set("chrome_skull", entry);
+  return entry;
+}
+
+function buildChromeSkull(THREE, r, accentColor, pbr = null) {
   const g = new THREE.Group();
   g.name = "prize_chrome_skull";
-
-  // Alternate mirror chrome or 24k gold finish based on accent hue
+  const geoms = getChromeSkullGeoms(THREE);
+  const matCache = getPrizeMatCache(pbr);
   const isGold = /f|e|d|a/i.test(String(accentColor || "")[1] || "");
-  const skullMat = new THREE.MeshPhysicalMaterial({
-    color: isGold ? 0xffcb56 : 0xe4eaf0,
-    metalness: 1.0,
-    roughness: isGold ? 0.09 : 0.05,
-    envMapIntensity: 1.9,
+  const finishKey = isGold ? "gold" : "chrome";
+
+  const skullMat = getCachedMaterial(matCache, `chrome_skull:metal:${finishKey}`, () =>
+    new THREE.MeshPhysicalMaterial({
+      color: isGold ? 0xffcb56 : 0xe4eaf0,
+      metalness: 1.0,
+      roughness: isGold ? 0.09 : 0.05,
+      envMapIntensity: 1.9,
+    }));
+  const rimMat = getCachedMaterial(matCache, "chrome_skull:dark", () =>
+    new THREE.MeshStandardMaterial({ color: 0x0b0e11, roughness: 0.85 }));
+  const eyeMat = getCachedMaterial(matCache, `chrome_skull:eyes:${finishKey}`, () => {
+    const eyeColor = isGold ? 0xff2a5a : 0x39ff6a;
+    return new THREE.MeshStandardMaterial({
+      color: eyeColor,
+      emissive: eyeColor,
+      emissiveIntensity: 3.8,
+      roughness: 0.15,
+    });
   });
 
-  // Cranium
-  const cranium = new THREE.Mesh(new THREE.SphereGeometry(r * 0.78, 28, 22), skullMat);
-  cranium.scale.set(0.92, 1.04, 0.98);
-  cranium.position.set(0, 0.0, r * 0.14);
-  cranium.castShadow = true;
-  cranium.receiveShadow = true;
-  g.add(cranium);
-
-  // Cheekbones & maxilla jaw
-  const jaw = new THREE.Mesh(new THREE.BoxGeometry(r * 0.92, r * 0.85, r * 0.72), skullMat);
-  jaw.position.set(0, -r * 0.24, -r * 0.42);
-  jaw.castShadow = true;
-  g.add(jaw);
-
-  for (const sx of [-1, 1]) {
-    const cheek = new THREE.Mesh(new THREE.SphereGeometry(r * 0.34, 16, 12), skullMat);
-    cheek.position.set(sx * r * 0.44, -r * 0.24, -r * 0.18);
-    g.add(cheek);
-  }
-
-  // Tooth ridge bars
-  const toothGeo = new THREE.BoxGeometry(r * 0.16, r * 0.18, r * 0.28);
-  for (let i = -1.5; i <= 1.5; i += 1) {
-    const t = new THREE.Mesh(toothGeo, skullMat);
-    t.position.set(i * r * 0.20, -r * 0.62, -r * 0.68);
-    g.add(t);
-  }
-
-  // Glowing neon undead eye sockets (-Y is front face in CAD)
-  const eyeColor = isGold ? 0xff2a5a : 0x39ff6a;
-  const eyeMat = new THREE.MeshStandardMaterial({
-    color: eyeColor,
-    emissive: eyeColor,
-    emissiveIntensity: 3.8,
-    roughness: 0.15,
-  });
-  const rimMat = new THREE.MeshStandardMaterial({ color: 0x0b0e11, roughness: 0.85 });
-  for (const sx of [-1, 1]) {
-    const socket = new THREE.Mesh(new THREE.SphereGeometry(r * 0.24, 16, 12), rimMat);
-    socket.position.set(sx * r * 0.31, -r * 0.62, r * 0.08);
-    socket.scale.set(1, 0.55, 1);
-    g.add(socket);
-
-    const orb = new THREE.Mesh(new THREE.SphereGeometry(r * 0.14, 14, 10), eyeMat);
-    orb.position.set(sx * r * 0.31, -r * 0.72, r * 0.08);
-    g.add(orb);
-  }
-
-  // Nasal hollow
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(r * 0.14, r * 0.28, 3).rotateX(Math.PI), rimMat);
-  nose.position.set(0, -r * 0.69, -r * 0.18);
-  g.add(nose);
-
+  addPartMesh(THREE, g, geoms.metal, skullMat, true, true);
+  addPartMesh(THREE, g, geoms.dark, rimMat, false, false);
+  addPartMesh(THREE, g, geoms.eyes, eyeMat, false, false);
+  g.scale.setScalar(r);
   return g;
 }
 
-function buildSilkSpool(THREE, r, accentColor) {
-  const g = new THREE.Group();
-  g.name = "prize_silk_spool";
+function getSilkSpoolGeoms(THREE) {
+  const cache = getPrizeGeomCache(THREE);
+  if (cache.has("silk_spool")) return cache.get("silk_spool");
 
-  const flangeMat = makePrizeBaseMaterial(THREE, "#1d2128", { metalness: 0.24, roughness: 0.32, clearcoat: 0.55 });
-  const filamentMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(accentColor || "#ff55aa"),
-    metalness: 0.62,
-    roughness: 0.16,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.07,
-    envMapIntensity: 1.65,
-  });
+  const fTopGeo = new THREE.CylinderGeometry(0.96, 0.96, 0.16, 30);
+  fTopGeo.rotateX(Math.PI / 2);
+  const fBotGeo = new THREE.CylinderGeometry(0.96, 0.96, 0.16, 30);
+  fBotGeo.rotateX(Math.PI / 2);
+  const flanges = mergeStaticGeometries(THREE, [
+    { geom: fTopGeo, pos: [0, 0, 0.54] },
+    { geom: fBotGeo, pos: [0, 0, -0.54] },
+  ]);
 
-  const flangeGeo = new THREE.CylinderGeometry(r * 0.96, r * 0.96, r * 0.16, 30).rotateX(Math.PI / 2);
-  const fTop = new THREE.Mesh(flangeGeo, flangeMat);
-  fTop.position.z = r * 0.54;
-  fTop.castShadow = true;
-  fTop.receiveShadow = true;
-  g.add(fTop);
-
-  const fBot = new THREE.Mesh(flangeGeo, flangeMat);
-  fBot.position.z = -r * 0.54;
-  fBot.castShadow = true;
-  fBot.receiveShadow = true;
-  g.add(fBot);
-
-  // Stacked silk filament winding rings for realistic ribbed macro texture
+  const ringItems = [];
   const rings = 7;
   for (let i = 0; i < rings; i++) {
-    const z = -r * 0.40 + (i / (rings - 1)) * (r * 0.80);
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(r * 0.72, r * 0.105, 10, 28),
-      filamentMat,
-    );
-    ring.position.z = z;
-    ring.castShadow = true;
-    g.add(ring);
+    const z = -0.40 + (i / (rings - 1)) * 0.80;
+    ringItems.push({ geom: new THREE.TorusGeometry(0.72, 0.105, 10, 28), pos: [0, 0, z] });
   }
+  const filament = mergeStaticGeometries(THREE, ringItems);
 
-  // Dark center bore core
-  const bore = new THREE.Mesh(
-    new THREE.CylinderGeometry(r * 0.30, r * 0.30, r * 1.28, 20).rotateX(Math.PI / 2),
-    new THREE.MeshStandardMaterial({ color: 0x0e1014, roughness: 0.85 }),
-  );
-  g.add(bore);
+  const boreCyl = new THREE.CylinderGeometry(0.30, 0.30, 1.28, 20);
+  boreCyl.rotateX(Math.PI / 2);
+  const bore = mergeStaticGeometries(THREE, [{ geom: boreCyl }]);
 
-  // Crimson TH3D label ring accent
-  const label = new THREE.Mesh(
-    new THREE.TorusGeometry(r * 0.56, 0.8, 8, 24),
-    new THREE.MeshStandardMaterial({ color: 0xe07224, emissive: 0x451a04, roughness: 0.4 }),
-  );
-  label.position.z = r * 0.63;
-  g.add(label);
+  const label = mergeStaticGeometries(THREE, [
+    { geom: new THREE.TorusGeometry(0.56, 0.044, 8, 24), pos: [0, 0, 0.63] },
+  ]);
 
+  const entry = { flanges, filament, bore, label };
+  cache.set("silk_spool", entry);
+  return entry;
+}
+
+function buildSilkSpool(THREE, r, accentColor, pbr = null) {
+  const g = new THREE.Group();
+  g.name = "prize_silk_spool";
+  const geoms = getSilkSpoolGeoms(THREE);
+  const matCache = getPrizeMatCache(pbr);
+  const colorKey = String(accentColor || "#ff55aa").toLowerCase();
+
+  const flangeMat = getCachedMaterial(matCache, "silk_spool:flange", () =>
+    makePrizeBaseMaterial(THREE, "#1d2128", { metalness: 0.24, roughness: 0.32, clearcoat: 0.55 }));
+  const filamentMat = getCachedMaterial(matCache, `silk_spool:filament:${colorKey}`, () =>
+    new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color(colorKey),
+      metalness: 0.62,
+      roughness: 0.16,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.07,
+      envMapIntensity: 1.65,
+    }));
+  const boreMat = getCachedMaterial(matCache, "silk_spool:bore", () =>
+    new THREE.MeshStandardMaterial({ color: 0x0e1014, roughness: 0.85 }));
+  const labelMat = getCachedMaterial(matCache, "silk_spool:label", () =>
+    new THREE.MeshStandardMaterial({ color: 0xe07224, emissive: 0x451a04, roughness: 0.4 }));
+
+  addPartMesh(THREE, g, geoms.flanges, flangeMat, true, true);
+  addPartMesh(THREE, g, geoms.filament, filamentMat, true, false);
+  addPartMesh(THREE, g, geoms.bore, boreMat, false, false);
+  addPartMesh(THREE, g, geoms.label, labelMat, false, false);
+  g.scale.setScalar(r);
   return g;
 }
 
-function buildZombieDuck(THREE, r, accentColor) {
+function getZombieDuckGeoms(THREE) {
+  const cache = getPrizeGeomCache(THREE);
+  if (cache.has("zombie_duck")) return cache.get("zombie_duck");
+
+  const tailGeo = new THREE.ConeGeometry(0.30, 0.48, 12);
+  tailGeo.rotateX(-0.9);
+  const vinyl = mergeStaticGeometries(THREE, [
+    { geom: new THREE.SphereGeometry(0.72, 24, 18), pos: [0, 0.08, -0.24], scale: [0.92, 1.18, 0.74] },
+    { geom: tailGeo, pos: [0, 0.74, -0.02] },
+    { geom: new THREE.SphereGeometry(0.50, 22, 16), pos: [0, -0.28, 0.42] },
+    { geom: new THREE.SphereGeometry(0.36, 14, 10), pos: [-0.64, 0.06, -0.16], scale: [0.45, 1.1, 0.65] },
+    { geom: new THREE.SphereGeometry(0.36, 14, 10), pos: [0.64, 0.06, -0.16], scale: [0.45, 1.1, 0.65] },
+  ]);
+
+  const beak = mergeStaticGeometries(THREE, [
+    { geom: new THREE.BoxGeometry(0.38, 0.34, 0.16), pos: [0, -0.78, 0.34] },
+  ]);
+
+  const eye = mergeStaticGeometries(THREE, [
+    { geom: new THREE.SphereGeometry(0.11, 12, 10), pos: [-0.20, -0.68, 0.54] },
+  ]);
+
+  const stitchItems = [
+    { geom: new THREE.BoxGeometry(0.22, 0.067, 0.078), pos: [0.20, -0.69, 0.54], rot: [0, Math.PI / 4, 0] },
+    { geom: new THREE.BoxGeometry(0.22, 0.067, 0.078), pos: [0.20, -0.69, 0.54], rot: [0, -Math.PI / 4, 0] },
+  ];
+  for (let i = 0; i < 3; i++) {
+    stitchItems.push({
+      geom: new THREE.BoxGeometry(0.14, 0.056, 0.067),
+      pos: [-0.10 + i * 0.12, -0.54, 0.78 - i * 0.04],
+      rot: [0, 0, 0.25],
+    });
+  }
+  const stitches = mergeStaticGeometries(THREE, stitchItems);
+
+  const entry = { vinyl, beak, eye, stitches };
+  cache.set("zombie_duck", entry);
+  return entry;
+}
+
+function buildZombieDuck(THREE, r, accentColor, pbr = null) {
   const g = new THREE.Group();
   g.name = "prize_zombie_duck";
+  const geoms = getZombieDuckGeoms(THREE);
+  const matCache = getPrizeMatCache(pbr);
+  const colorKey = String(accentColor || "#62d93d").toLowerCase();
 
-  const vinylMat = makePrizeBaseMaterial(THREE, accentColor || "#62d93d", {
-    metalness: 0.06,
-    roughness: 0.18,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.07,
-  });
-  const beakMat = makePrizeBaseMaterial(THREE, "#ff7b1c", { metalness: 0.04, roughness: 0.25, clearcoat: 0.8 });
-  const stitchMat = new THREE.MeshPhysicalMaterial({ color: 0xc2cbd4, metalness: 0.94, roughness: 0.24 });
-  const eyeGlowMat = new THREE.MeshStandardMaterial({ color: 0xfff038, emissive: 0xffee22, emissiveIntensity: 3.4 });
+  const vinylMat = getCachedMaterial(matCache, `zombie_duck:vinyl:${colorKey}`, () =>
+    makePrizeBaseMaterial(THREE, colorKey, { metalness: 0.06, roughness: 0.18, clearcoat: 1.0, clearcoatRoughness: 0.07 }));
+  const beakMat = getCachedMaterial(matCache, "zombie_duck:beak", () =>
+    makePrizeBaseMaterial(THREE, "#ff7b1c", { metalness: 0.04, roughness: 0.25, clearcoat: 0.8 }));
+  const eyeGlowMat = getCachedMaterial(matCache, "zombie_duck:eye", () =>
+    new THREE.MeshStandardMaterial({ color: 0xfff038, emissive: 0xffee22, emissiveIntensity: 3.4 }));
+  const stitchMat = getCachedMaterial(matCache, "zombie_duck:stitch", () =>
+    new THREE.MeshPhysicalMaterial({ color: 0xc2cbd4, metalness: 0.94, roughness: 0.24 }));
 
-  // Body
-  const body = new THREE.Mesh(new THREE.SphereGeometry(r * 0.72, 24, 18), vinylMat);
-  body.scale.set(0.92, 1.18, 0.74);
-  body.position.set(0, r * 0.08, -r * 0.24);
-  body.castShadow = true;
-  body.receiveShadow = true;
-  g.add(body);
-
-  // Curled tail (+Y rear)
-  const tail = new THREE.Mesh(new THREE.ConeGeometry(r * 0.30, r * 0.48, 12).rotateX(-0.9), vinylMat);
-  tail.position.set(0, r * 0.74, -r * 0.02);
-  g.add(tail);
-
-  // Head
-  const head = new THREE.Mesh(new THREE.SphereGeometry(r * 0.50, 22, 16), vinylMat);
-  head.position.set(0, -r * 0.28, r * 0.42);
-  head.castShadow = true;
-  g.add(head);
-
-  // Wings
-  for (const sx of [-1, 1]) {
-    const wing = new THREE.Mesh(new THREE.SphereGeometry(r * 0.36, 14, 10), vinylMat);
-    wing.scale.set(0.45, 1.1, 0.65);
-    wing.position.set(sx * r * 0.64, r * 0.06, -r * 0.16);
-    g.add(wing);
-  }
-
-  // Beak (-Y front)
-  const beak = new THREE.Mesh(new THREE.BoxGeometry(r * 0.38, r * 0.34, r * 0.16), beakMat);
-  beak.position.set(0, -r * 0.78, r * 0.34);
-  g.add(beak);
-
-  // Asymmetric undead eyes: one glowing orb, one stitched X-button
-  const eyeL = new THREE.Mesh(new THREE.SphereGeometry(r * 0.11, 12, 10), eyeGlowMat);
-  eyeL.position.set(-r * 0.20, -r * 0.68, r * 0.54);
-  g.add(eyeL);
-
-  for (const ang of [Math.PI / 4, -Math.PI / 4]) {
-    const xBar = new THREE.Mesh(new THREE.BoxGeometry(r * 0.22, 1.2, 1.4), stitchMat);
-    xBar.position.set(r * 0.20, -r * 0.69, r * 0.54);
-    xBar.rotation.y = ang;
-    g.add(xBar);
-  }
-
-  // Metallic stitched scar across forehead
-  for (let i = 0; i < 3; i++) {
-    const staple = new THREE.Mesh(new THREE.BoxGeometry(r * 0.14, 1.0, 1.2), stitchMat);
-    staple.position.set(-r * 0.10 + i * r * 0.12, -r * 0.54, r * 0.78 - i * r * 0.04);
-    staple.rotation.z = 0.25;
-    g.add(staple);
-  }
-
+  addPartMesh(THREE, g, geoms.vinyl, vinylMat, true, true);
+  addPartMesh(THREE, g, geoms.beak, beakMat, false, false);
+  addPartMesh(THREE, g, geoms.eye, eyeGlowMat, false, false);
+  addPartMesh(THREE, g, geoms.stitches, stitchMat, false, false);
+  g.scale.setScalar(r);
   return g;
 }
 
-function buildMysteryCube(THREE, r, accentColor) {
-  const g = new THREE.Group();
-  g.name = "prize_mystery_cube";
+function getMysteryCubeGeoms(THREE) {
+  const cache = getPrizeGeomCache(THREE);
+  if (cache.has("mystery_cube")) return cache.get("mystery_cube");
 
-  const sz = r * 1.42;
-  const darkMetal = new THREE.MeshPhysicalMaterial({
-    color: 0x181c22,
-    metalness: 0.88,
-    roughness: 0.24,
-    clearcoat: 0.45,
-    clearcoatRoughness: 0.20,
-    envMapIntensity: 1.4,
-  });
+  const sz = 1.42;
+  const outer = mergeStaticGeometries(THREE, [
+    { geom: new THREE.BoxGeometry(sz, sz, sz) },
+  ]);
 
-  const runeColor = new THREE.Color(accentColor || "#39ff6a");
-  const runeMat = new THREE.MeshStandardMaterial({
-    color: runeColor,
-    emissive: runeColor,
-    emissiveIntensity: 3.1,
-    roughness: 0.2,
-  });
-
-  // Glowing inner core peeking through chamfered outer panels
-  const core = new THREE.Mesh(new THREE.BoxGeometry(sz * 0.90, sz * 0.90, sz * 0.90), runeMat);
-  g.add(core);
-
-  // Main obsidian metal housing
-  const outer = new THREE.Mesh(new THREE.BoxGeometry(sz, sz, sz), darkMetal);
-  outer.castShadow = true;
-  outer.receiveShadow = true;
-  g.add(outer);
-
-  // Glowing recessed rune trim strips along all 6 faces
-  const barGeo = new THREE.BoxGeometry(sz * 0.62, sz * 0.08, 1.6);
+  const runeItems = [
+    { geom: new THREE.BoxGeometry(sz * 0.90, sz * 0.90, sz * 0.90) },
+  ];
   const faceConfigs = [
     { p: [0, 0, sz * 0.505], r: [0, 0, 0] },
     { p: [0, 0, -sz * 0.505], r: [Math.PI, 0, 0] },
@@ -2439,333 +2585,357 @@ function buildMysteryCube(THREE, r, accentColor) {
     { p: [-sz * 0.505, 0, 0], r: [0, -Math.PI / 2, 0] },
   ];
   for (const fc of faceConfigs) {
-    const face = new THREE.Group();
-    face.position.set(fc.p[0], fc.p[1], fc.p[2]);
-    face.rotation.set(fc.r[0], fc.r[1], fc.r[2]);
-    g.add(face);
-
+    const faceMat = makeTransformMatrix(THREE, fc.p, fc.r);
     for (const dy of [-sz * 0.26, sz * 0.26]) {
-      const b = new THREE.Mesh(barGeo, runeMat);
-      b.position.y = dy;
-      face.add(b);
+      const barMat = new THREE.Matrix4().multiplyMatrices(faceMat, makeTransformMatrix(THREE, [0, dy, 0]));
+      runeItems.push({ geom: new THREE.BoxGeometry(sz * 0.62, sz * 0.08, 0.089), matrix: barMat });
     }
-    const diamond = new THREE.Mesh(new THREE.BoxGeometry(sz * 0.24, sz * 0.24, 1.7), runeMat);
-    diamond.rotation.z = Math.PI / 4;
-    face.add(diamond);
+    const diaMat = new THREE.Matrix4().multiplyMatrices(faceMat, makeTransformMatrix(THREE, null, [0, 0, Math.PI / 4]));
+    runeItems.push({ geom: new THREE.BoxGeometry(sz * 0.24, sz * 0.24, 0.094), matrix: diaMat });
   }
+  const runes = mergeStaticGeometries(THREE, runeItems);
 
+  const entry = { outer, runes };
+  cache.set("mystery_cube", entry);
+  return entry;
+}
+
+function buildMysteryCube(THREE, r, accentColor, pbr = null) {
+  const g = new THREE.Group();
+  g.name = "prize_mystery_cube";
+  const geoms = getMysteryCubeGeoms(THREE);
+  const matCache = getPrizeMatCache(pbr);
+  const colorKey = String(accentColor || "#39ff6a").toLowerCase();
+
+  const darkMetal = getCachedMaterial(matCache, "mystery_cube:outer", () =>
+    new THREE.MeshPhysicalMaterial({
+      color: 0x181c22,
+      metalness: 0.88,
+      roughness: 0.24,
+      clearcoat: 0.45,
+      clearcoatRoughness: 0.20,
+      envMapIntensity: 1.4,
+    }));
+  const runeMat = getCachedMaterial(matCache, `mystery_cube:rune:${colorKey}`, () => {
+    const runeColor = new THREE.Color(colorKey);
+    return new THREE.MeshStandardMaterial({
+      color: runeColor,
+      emissive: runeColor,
+      emissiveIntensity: 3.1,
+      roughness: 0.2,
+    });
+  });
+
+  addPartMesh(THREE, g, geoms.outer, darkMetal, true, true);
+  addPartMesh(THREE, g, geoms.runes, runeMat, false, false);
+  g.scale.setScalar(r);
   return g;
 }
 
-function buildTrophy(THREE, r, accentColor) {
-  const g = new THREE.Group();
-  g.name = "prize_trophy";
+function getTrophyGeoms(THREE) {
+  const cache = getPrizeGeomCache(THREE);
+  if (cache.has("trophy")) return cache.get("trophy");
 
-  const brassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xffc947,
-    metalness: 0.98,
-    roughness: 0.08,
-    envMapIntensity: 1.9,
-  });
-  const plinthMat = new THREE.MeshPhysicalMaterial({
-    color: 0x181a1f,
-    metalness: 0.25,
-    roughness: 0.16,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
-  });
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(accentColor || "#39ff6a"),
-    emissive: new THREE.Color(accentColor || "#39ff6a"),
-    emissiveIntensity: 2.8,
-    roughness: 0.25,
-  });
+  const plinth = mergeStaticGeometries(THREE, [
+    { geom: new THREE.BoxGeometry(1.15, 1.15, 0.56), pos: [0, 0, -0.72] },
+  ]);
 
-  // Tiered dark marble/anodized plinth
-  const plinth = new THREE.Mesh(new THREE.BoxGeometry(r * 1.15, r * 1.15, r * 0.56), plinthMat);
-  plinth.position.z = -r * 0.72;
-  plinth.castShadow = true;
-  plinth.receiveShadow = true;
-  g.add(plinth);
+  const accent = mergeStaticGeometries(THREE, [
+    { geom: new THREE.BoxGeometry(1.19, 1.19, 0.09), pos: [0, 0, -0.48] },
+  ]);
 
-  const ringAccent = new THREE.Mesh(new THREE.BoxGeometry(r * 1.19, r * 1.19, r * 0.09), accentMat);
-  ringAccent.position.z = -r * 0.48;
-  g.add(ringAccent);
-
-  // Turned brass cup via LatheGeometry (Y -> CAD Z)
   const pts = [
-    new THREE.Vector2(0.01, -r * 0.42),
-    new THREE.Vector2(r * 0.38, -r * 0.42),
-    new THREE.Vector2(r * 0.22, -r * 0.18),
-    new THREE.Vector2(r * 0.14, r * 0.02),
-    new THREE.Vector2(r * 0.36, r * 0.18),
-    new THREE.Vector2(r * 0.62, r * 0.64),
-    new THREE.Vector2(r * 0.68, r * 0.94),
-    new THREE.Vector2(r * 0.58, r * 0.94),
-    new THREE.Vector2(r * 0.52, r * 0.62),
-    new THREE.Vector2(0.01, r * 0.22),
+    new THREE.Vector2(0.01, -0.42),
+    new THREE.Vector2(0.38, -0.42),
+    new THREE.Vector2(0.22, -0.18),
+    new THREE.Vector2(0.14, 0.02),
+    new THREE.Vector2(0.36, 0.18),
+    new THREE.Vector2(0.62, 0.64),
+    new THREE.Vector2(0.68, 0.94),
+    new THREE.Vector2(0.58, 0.94),
+    new THREE.Vector2(0.52, 0.62),
+    new THREE.Vector2(0.01, 0.22),
   ];
   const cupGeo = new THREE.LatheGeometry(pts, 28);
   cupGeo.rotateX(Math.PI / 2);
-  const cup = new THREE.Mesh(cupGeo, brassMat);
-  cup.castShadow = true;
-  cup.receiveShadow = true;
-  g.add(cup);
 
-  // Twin curved handles
+  const brassItems = [{ geom: cupGeo }];
   for (const sx of [-1, 1]) {
     const curve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(sx * r * 0.58, 0, r * 0.80),
-      new THREE.Vector3(sx * r * 0.92, 0, r * 0.64),
-      new THREE.Vector3(sx * r * 0.86, 0, r * 0.34),
-      new THREE.Vector3(sx * r * 0.44, 0, r * 0.24),
+      new THREE.Vector3(sx * 0.58, 0, 0.80),
+      new THREE.Vector3(sx * 0.92, 0, 0.64),
+      new THREE.Vector3(sx * 0.86, 0, 0.34),
+      new THREE.Vector3(sx * 0.44, 0, 0.24),
     ]);
-    const handle = new THREE.Mesh(new THREE.TubeGeometry(curve, 16, r * 0.065, 8, false), brassMat);
-    handle.castShadow = true;
-    g.add(handle);
+    brassItems.push({ geom: new THREE.TubeGeometry(curve, 16, 0.065, 8, false) });
   }
+  const brass = mergeStaticGeometries(THREE, brassItems);
 
+  const entry = { plinth, accent, brass };
+  cache.set("trophy", entry);
+  return entry;
+}
+
+function buildTrophy(THREE, r, accentColor, pbr = null) {
+  const g = new THREE.Group();
+  g.name = "prize_trophy";
+  const geoms = getTrophyGeoms(THREE);
+  const matCache = getPrizeMatCache(pbr);
+  const colorKey = String(accentColor || "#39ff6a").toLowerCase();
+
+  const brassMat = getCachedMaterial(matCache, "trophy:brass", () =>
+    new THREE.MeshPhysicalMaterial({
+      color: 0xffc947,
+      metalness: 0.98,
+      roughness: 0.08,
+      envMapIntensity: 1.9,
+    }));
+  const plinthMat = getCachedMaterial(matCache, "trophy:plinth", () =>
+    new THREE.MeshPhysicalMaterial({
+      color: 0x181a1f,
+      metalness: 0.25,
+      roughness: 0.16,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+    }));
+  const accentMat = getCachedMaterial(matCache, `trophy:accent:${colorKey}`, () =>
+    new THREE.MeshStandardMaterial({
+      color: new THREE.Color(colorKey),
+      emissive: new THREE.Color(colorKey),
+      emissiveIntensity: 2.8,
+      roughness: 0.25,
+    }));
+
+  addPartMesh(THREE, g, geoms.plinth, plinthMat, true, true);
+  addPartMesh(THREE, g, geoms.accent, accentMat, false, false);
+  addPartMesh(THREE, g, geoms.brass, brassMat, true, true);
+  g.scale.setScalar(r);
   return g;
 }
 
-function buildPlushOctopus(THREE, r, accentColor, pbr = null) {
-  const g = new THREE.Group();
-  g.name = "prize_plush_octopus";
+function getPlushOctopusGeoms(THREE) {
+  const cache = getPrizeGeomCache(THREE);
+  if (cache.has("plush_octopus")) return cache.get("plush_octopus");
 
-  const baseHex = accentColor || "#ff6ca8";
-  const bodyCol = new THREE.Color(baseHex);
-  const pastelCol = bodyCol.clone().lerp(new THREE.Color(0xfff4f8), 0.58);
+  const bodyItems = [
+    { geom: new THREE.SphereGeometry(0.68, 28, 22), pos: [0, 0, 0.24], scale: [1.02, 1.0, 0.94] },
+  ];
+  const bellyItems = [
+    { geom: new THREE.SphereGeometry(0.50, 20, 14), pos: [0, 0, -0.24], scale: [1.0, 1.0, 0.56] },
+  ];
 
-  const plushBodyMat = pbr?.createPlushMaterial
-    ? pbr.createPlushMaterial(bodyCol)
-    : new THREE.MeshPhysicalMaterial({
-        color: bodyCol,
-        roughness: 0.88,
-        metalness: 0.0,
-        sheen: 0.85,
-        sheenRoughness: 0.65,
-        sheenColor: pastelCol,
-      });
-
-  const plushBellyMat = pbr?.createPlushMaterial
-    ? pbr.createPlushMaterial(pastelCol, { normalScale: 0.72 })
-    : new THREE.MeshPhysicalMaterial({
-        color: pastelCol,
-        roughness: 0.90,
-        metalness: 0.0,
-        sheen: 0.75,
-        sheenRoughness: 0.70,
-        sheenColor: new THREE.Color(0xffffff),
-      });
-
-  const buttonMat = new THREE.MeshPhysicalMaterial({
-    color: 0x111318,
-    metalness: 0.06,
-    roughness: 0.14,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
-  });
-  const threadMat = new THREE.MeshStandardMaterial({ color: 0xf4eee8, roughness: 0.85 });
-  const cheekMat = new THREE.MeshStandardMaterial({ color: 0xff8599, roughness: 0.88 });
-  const smileMat = new THREE.MeshStandardMaterial({ color: 0x261a20, roughness: 0.82 });
-
-  // Plump round minky plush head dome
-  const head = new THREE.Mesh(new THREE.SphereGeometry(r * 0.68, 28, 22), plushBodyMat);
-  head.scale.set(1.02, 1.0, 0.94);
-  head.position.set(0, 0, r * 0.24);
-  head.castShadow = true;
-  head.receiveShadow = true;
-  g.add(head);
-
-  // Soft pastel under-belly cushion
-  const belly = new THREE.Mesh(new THREE.SphereGeometry(r * 0.50, 20, 14), plushBellyMat);
-  belly.scale.set(1.0, 1.0, 0.56);
-  belly.position.set(0, 0, -r * 0.24);
-  belly.castShadow = true;
-  belly.receiveShadow = true;
-  g.add(belly);
-
-  // 8 curled stubby plush tentacles radially arranged around the base
-  const tipGeo = new THREE.SphereGeometry(r * 0.155, 14, 12);
-  const nubGeo = new THREE.SphereGeometry(r * 0.075, 10, 8);
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
     const ca = Math.cos(a);
     const sa = Math.sin(a);
     const curve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(ca * r * 0.34, sa * r * 0.34, -r * 0.22),
-      new THREE.Vector3(ca * r * 0.62, sa * r * 0.62, -r * 0.42),
-      new THREE.Vector3(ca * r * 0.84, sa * r * 0.84, -r * 0.34),
-      new THREE.Vector3(ca * r * 0.82, sa * r * 0.82, -r * 0.12),
+      new THREE.Vector3(ca * 0.34, sa * 0.34, -0.22),
+      new THREE.Vector3(ca * 0.62, sa * 0.62, -0.42),
+      new THREE.Vector3(ca * 0.84, sa * 0.84, -0.34),
+      new THREE.Vector3(ca * 0.82, sa * 0.82, -0.12),
     ]);
-    const tentacle = new THREE.Mesh(new THREE.TubeGeometry(curve, 12, r * 0.155, 10, false), plushBodyMat);
-    tentacle.castShadow = true;
-    tentacle.receiveShadow = true;
-    g.add(tentacle);
+    bodyItems.push({ geom: new THREE.TubeGeometry(curve, 12, 0.155, 10, false) });
+    bodyItems.push({ geom: new THREE.SphereGeometry(0.155, 14, 12), pos: [ca * 0.82, sa * 0.82, -0.12] });
 
-    const tip = new THREE.Mesh(tipGeo, plushBodyMat);
-    tip.position.set(ca * r * 0.82, sa * r * 0.82, -r * 0.12);
-    tip.castShadow = true;
-    g.add(tip);
-
-    // Contrasting pastel suction nubs underneath each tentacle
     for (const [radF, zF] of [[0.56, -0.52], [0.76, -0.46]]) {
-      const nub = new THREE.Mesh(nubGeo, plushBellyMat);
-      nub.position.set(ca * r * radF, sa * r * radF, r * zF);
-      g.add(nub);
+      bellyItems.push({ geom: new THREE.SphereGeometry(0.075, 10, 8), pos: [ca * radF, sa * radF, zF] });
     }
   }
 
-  // Stitched glossy black button eyes on front (-Y face in CAD)
-  const eyeGeo = new THREE.CylinderGeometry(r * 0.125, r * 0.135, r * 0.075, 18);
-  const stitchGeo = new THREE.BoxGeometry(r * 0.095, r * 0.024, r * 0.022);
-  const catchGeo = new THREE.SphereGeometry(r * 0.032, 8, 8);
+  const buttonItems = [];
+  const threadItems = [];
+  const cheekItems = [];
+
   for (const sx of [-1, 1]) {
-    const eyeGrp = new THREE.Group();
-    eyeGrp.position.set(sx * r * 0.27, -r * 0.61, r * 0.28);
-    eyeGrp.rotation.set(0.18, 0, sx * -0.34);
-    g.add(eyeGrp);
+    const eyeGrpMat = makeTransformMatrix(THREE, [sx * 0.27, -0.61, 0.28], [0.18, 0, sx * -0.34]);
+    buttonItems.push({ geom: new THREE.CylinderGeometry(0.125, 0.135, 0.075, 18), matrix: eyeGrpMat });
 
-    const btn = new THREE.Mesh(eyeGeo, buttonMat);
-    btn.castShadow = true;
-    eyeGrp.add(btn);
+    const st1Mat = new THREE.Matrix4().multiplyMatrices(eyeGrpMat, makeTransformMatrix(THREE, [0, -0.038, 0], [0, Math.PI / 4, 0]));
+    const st2Mat = new THREE.Matrix4().multiplyMatrices(eyeGrpMat, makeTransformMatrix(THREE, [0, -0.038, 0], [0, -Math.PI / 4, 0]));
+    const dotMat = new THREE.Matrix4().multiplyMatrices(eyeGrpMat, makeTransformMatrix(THREE, [sx * -0.045, -0.035, 0.05]));
+    threadItems.push({ geom: new THREE.BoxGeometry(0.095, 0.024, 0.022), matrix: st1Mat });
+    threadItems.push({ geom: new THREE.BoxGeometry(0.095, 0.024, 0.022), matrix: st2Mat });
+    threadItems.push({ geom: new THREE.SphereGeometry(0.032, 8, 8), matrix: dotMat });
 
-    // Cross-stitched thread X in center of button
-    const st1 = new THREE.Mesh(stitchGeo, threadMat);
-    st1.position.set(0, -r * 0.038, 0);
-    st1.rotation.y = Math.PI / 4;
-    eyeGrp.add(st1);
-    const st2 = new THREE.Mesh(stitchGeo, threadMat);
-    st2.position.set(0, -r * 0.038, 0);
-    st2.rotation.y = -Math.PI / 4;
-    eyeGrp.add(st2);
-
-    // Tiny specular catchlight bead
-    const dot = new THREE.Mesh(catchGeo, threadMat);
-    dot.position.set(sx * -r * 0.045, -r * 0.035, r * 0.05);
-    eyeGrp.add(dot);
-
-    // Rosy plush cheek blush
-    const cheek = new THREE.Mesh(new THREE.SphereGeometry(r * 0.11, 12, 10), cheekMat);
-    cheek.scale.set(1.2, 0.42, 0.72);
-    cheek.position.set(sx * r * 0.42, -r * 0.56, r * 0.10);
-    g.add(cheek);
+    cheekItems.push({
+      geom: new THREE.SphereGeometry(0.11, 12, 10),
+      pos: [sx * 0.42, -0.56, 0.10],
+      scale: [1.2, 0.42, 0.72],
+    });
   }
 
-  // Cute embroidered curved smile
-  const smile = new THREE.Mesh(
-    new THREE.TorusGeometry(r * 0.14, r * 0.024, 8, 16, Math.PI),
-    smileMat,
-  );
-  smile.position.set(0, -r * 0.66, r * 0.13);
-  smile.rotation.set(Math.PI / 2, 0, Math.PI);
-  g.add(smile);
+  // Embroidered curved smile batched with dark facial features
+  buttonItems.push({
+    geom: new THREE.TorusGeometry(0.14, 0.024, 8, 16, Math.PI),
+    pos: [0, -0.66, 0.13],
+    rot: [Math.PI / 2, 0, Math.PI],
+  });
 
+  const entry = {
+    body: mergeStaticGeometries(THREE, bodyItems),
+    belly: mergeStaticGeometries(THREE, bellyItems),
+    buttons: mergeStaticGeometries(THREE, buttonItems),
+    thread: mergeStaticGeometries(THREE, threadItems),
+    cheeks: mergeStaticGeometries(THREE, cheekItems),
+  };
+  cache.set("plush_octopus", entry);
+  return entry;
+}
+
+function buildPlushOctopus(THREE, r, accentColor, pbr = null) {
+  const g = new THREE.Group();
+  g.name = "prize_plush_octopus";
+  const geoms = getPlushOctopusGeoms(THREE);
+  const matCache = getPrizeMatCache(pbr);
+  const colorKey = String(accentColor || "#ff6ca8").toLowerCase();
+
+  const plushBodyMat = getCachedMaterial(matCache, `plush_octopus:body:${colorKey}`, () => {
+    const bodyCol = new THREE.Color(colorKey);
+    const pastelCol = bodyCol.clone().lerp(new THREE.Color(0xfff4f8), 0.58);
+    return pbr?.createPlushMaterial
+      ? pbr.createPlushMaterial(bodyCol)
+      : new THREE.MeshPhysicalMaterial({
+          color: bodyCol,
+          roughness: 0.88,
+          metalness: 0.0,
+          sheen: 0.85,
+          sheenRoughness: 0.65,
+          sheenColor: pastelCol,
+        });
+  });
+
+  const plushBellyMat = getCachedMaterial(matCache, `plush_octopus:belly:${colorKey}`, () => {
+    const bodyCol = new THREE.Color(colorKey);
+    const pastelCol = bodyCol.clone().lerp(new THREE.Color(0xfff4f8), 0.58);
+    return pbr?.createPlushMaterial
+      ? pbr.createPlushMaterial(pastelCol, { normalScale: 0.72 })
+      : new THREE.MeshPhysicalMaterial({
+          color: pastelCol,
+          roughness: 0.90,
+          metalness: 0.0,
+          sheen: 0.75,
+          sheenRoughness: 0.70,
+          sheenColor: new THREE.Color(0xffffff),
+        });
+  });
+
+  const buttonMat = getCachedMaterial(matCache, "plush_octopus:button", () =>
+    new THREE.MeshPhysicalMaterial({
+      color: 0x111318,
+      metalness: 0.06,
+      roughness: 0.14,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.08,
+    }));
+  const threadMat = getCachedMaterial(matCache, "plush_octopus:thread", () =>
+    new THREE.MeshStandardMaterial({ color: 0xf4eee8, roughness: 0.85 }));
+  const cheekMat = getCachedMaterial(matCache, "plush_octopus:cheek", () =>
+    new THREE.MeshStandardMaterial({ color: 0xff8599, roughness: 0.88 }));
+
+  addPartMesh(THREE, g, geoms.body, plushBodyMat, true, true);
+  addPartMesh(THREE, g, geoms.belly, plushBellyMat, true, true);
+  addPartMesh(THREE, g, geoms.buttons, buttonMat, true, false);
+  addPartMesh(THREE, g, geoms.thread, threadMat, false, false);
+  addPartMesh(THREE, g, geoms.cheeks, cheekMat, false, false);
+  g.scale.setScalar(r);
   return g;
+}
+
+function getMakerLootBoxGeoms(THREE) {
+  const cache = getPrizeGeomCache(THREE);
+  if (cache.has("maker_loot_box")) return cache.get("maker_loot_box");
+
+  const bw = 1.44;
+  const bd = 1.32;
+  const bh = 1.18;
+  const strapW = 0.18;
+
+  const box = mergeStaticGeometries(THREE, [
+    { geom: new THREE.BoxGeometry(bw, bd, bh) },
+  ]);
+
+  const foil = mergeStaticGeometries(THREE, [
+    { geom: new THREE.BoxGeometry(bw * 1.022, bd * 1.022, bh * 0.24), pos: [0, 0, -bh * 0.04] },
+  ]);
+
+  const twineItems = [
+    { geom: new THREE.BoxGeometry(bw * 1.038, strapW, bh * 1.038) },
+    { geom: new THREE.BoxGeometry(strapW, bd * 1.038, bh * 1.038) },
+    { geom: new THREE.SphereGeometry(0.14, 14, 10), pos: [0, 0, bh * 0.54], scale: [1.15, 1.15, 0.72] },
+    { geom: new THREE.TorusGeometry(0.18, 0.055, 8, 18), pos: [-0.21, 0, bh * 0.59], rot: [Math.PI * 0.42, -0.48, 0] },
+    { geom: new THREE.TorusGeometry(0.18, 0.055, 8, 18), pos: [0.21, 0, bh * 0.59], rot: [Math.PI * 0.42, 0.48, 0] },
+  ];
+  const twine = mergeStaticGeometries(THREE, twineItems);
+
+  const label = mergeStaticGeometries(THREE, [
+    { geom: new THREE.BoxGeometry(bw * 0.34, bd * 0.26, 0.025), pos: [-bw * 0.27, -bd * 0.28, bh * 0.506] },
+  ]);
+
+  const seamItems = [
+    { geom: new THREE.BoxGeometry(bw * 1.008, bd * 1.008, 0.045), pos: [0, 0, bh * 0.36] },
+  ];
+  for (let i = 0; i < 3; i++) {
+    seamItems.push({
+      geom: new THREE.BoxGeometry(bw * 0.24, bd * 0.028, 0.03),
+      pos: [-bw * 0.27, -bd * 0.22 - i * bd * 0.055, bh * 0.512],
+    });
+  }
+  const seams = mergeStaticGeometries(THREE, seamItems);
+
+  const entry = { box, foil, twine, label, seams };
+  cache.set("maker_loot_box", entry);
+  return entry;
 }
 
 function buildMakerLootBox(THREE, r, accentColor, pbr = null) {
   const g = new THREE.Group();
   g.name = "prize_maker_loot_box";
+  const geoms = getMakerLootBoxGeoms(THREE);
+  const matCache = getPrizeMatCache(pbr);
+  const colorKey = String(accentColor || "#ff9a2e").toLowerCase();
 
-  const foilHex = accentColor || "#ff9a2e";
-  const foilColor = new THREE.Color(foilHex);
+  const foilColor = new THREE.Color(colorKey);
   const hsl = { h: 0, s: 0, l: 0 };
   foilColor.getHSL(hsl);
-  // Alternate matte-black TH3D Studio electronics parcel & warm kraft cardboard parcel
   const isMatteBlack = hsl.h > 0.42 && hsl.h < 0.85;
-  const boxStockColor = isMatteBlack ? 0x22262e : 0xc69562;
+  const stockKey = isMatteBlack ? "dark" : "kraft";
 
-  const boxMat = pbr?.createLootBoxMaterial
-    ? pbr.createLootBoxMaterial(boxStockColor, isMatteBlack ? { clearcoat: 0.14, clearcoatRoughness: 0.46 } : {})
-    : new THREE.MeshPhysicalMaterial({
-        color: boxStockColor,
-        roughness: 0.82,
-        metalness: 0.02,
-      });
-
-  const foilMat = new THREE.MeshPhysicalMaterial({
-    color: foilColor,
-    metalness: 0.82,
-    roughness: 0.16,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
-    envMapIntensity: 1.65,
+  const boxMat = getCachedMaterial(matCache, `maker_loot_box:box:${stockKey}`, () => {
+    const boxStockColor = isMatteBlack ? 0x22262e : 0xc69562;
+    return pbr?.createLootBoxMaterial
+      ? pbr.createLootBoxMaterial(boxStockColor, isMatteBlack ? { clearcoat: 0.14, clearcoatRoughness: 0.46 } : {})
+      : new THREE.MeshPhysicalMaterial({ color: boxStockColor, roughness: 0.82, metalness: 0.02 });
   });
 
-  const twineMat = new THREE.MeshPhysicalMaterial({
-    color: isMatteBlack ? 0x39ff6a : 0xd83242,
-    metalness: 0.12,
-    roughness: 0.42,
-    clearcoat: 0.35,
-  });
+  const foilMat = getCachedMaterial(matCache, `maker_loot_box:foil:${colorKey}`, () =>
+    new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color(colorKey),
+      metalness: 0.82,
+      roughness: 0.16,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.08,
+      envMapIntensity: 1.65,
+    }));
 
-  const labelMat = new THREE.MeshStandardMaterial({
-    color: 0xf4f1e8,
-    roughness: 0.52,
-    metalness: 0.02,
-  });
-  const seamMat = new THREE.MeshStandardMaterial({
-    color: isMatteBlack ? 0x12151a : 0x7c5834,
-    roughness: 0.88,
-  });
+  const twineMat = getCachedMaterial(matCache, `maker_loot_box:twine:${stockKey}`, () =>
+    new THREE.MeshPhysicalMaterial({
+      color: isMatteBlack ? 0x39ff6a : 0xd83242,
+      metalness: 0.12,
+      roughness: 0.42,
+      clearcoat: 0.35,
+    }));
 
-  const bw = r * 1.44;
-  const bd = r * 1.32;
-  const bh = r * 1.18;
+  const labelMat = getCachedMaterial(matCache, "maker_loot_box:label", () =>
+    new THREE.MeshStandardMaterial({ color: 0xf4f1e8, roughness: 0.52, metalness: 0.02 }));
+  const seamMat = getCachedMaterial(matCache, `maker_loot_box:seam:${stockKey}`, () =>
+    new THREE.MeshStandardMaterial({ color: isMatteBlack ? 0x12151a : 0x7c5834, roughness: 0.88 }));
 
-  // Main TH3D electronics prize parcel body
-  const body = new THREE.Mesh(new THREE.BoxGeometry(bw, bd, bh), boxMat);
-  body.castShadow = true;
-  body.receiveShadow = true;
-  g.add(body);
-
-  // Subtle top lid tuck-flap seam line
-  const lidSeam = new THREE.Mesh(new THREE.BoxGeometry(bw * 1.008, bd * 1.008, r * 0.045), seamMat);
-  lidSeam.position.z = bh * 0.36;
-  g.add(lidSeam);
-
-  // Colorful metallic foil sticker band wrapping the box waist
-  const foilBand = new THREE.Mesh(new THREE.BoxGeometry(bw * 1.022, bd * 1.022, bh * 0.24), foilMat);
-  foilBand.position.z = -bh * 0.04;
-  foilBand.castShadow = true;
-  g.add(foilBand);
-
-  // Crossed twine / satin ribbon straps wrapping X and Y around all sides
-  const strapW = r * 0.18;
-  const strapX = new THREE.Mesh(new THREE.BoxGeometry(bw * 1.038, strapW, bh * 1.038), twineMat);
-  strapX.castShadow = true;
-  g.add(strapX);
-  const strapY = new THREE.Mesh(new THREE.BoxGeometry(strapW, bd * 1.038, bh * 1.038), twineMat);
-  strapY.castShadow = true;
-  g.add(strapY);
-
-  // Top center ribbon knot + dual-loop bow
-  const knot = new THREE.Mesh(new THREE.SphereGeometry(r * 0.14, 14, 10), twineMat);
-  knot.scale.set(1.15, 1.15, 0.72);
-  knot.position.z = bh * 0.54;
-  knot.castShadow = true;
-  g.add(knot);
-
-  const loopGeo = new THREE.TorusGeometry(r * 0.18, r * 0.055, 8, 18);
-  for (const sx of [-1, 1]) {
-    const loop = new THREE.Mesh(loopGeo, twineMat);
-    loop.position.set(sx * r * 0.21, 0, bh * 0.59);
-    loop.rotation.set(Math.PI * 0.42, sx * 0.48, 0);
-    loop.castShadow = true;
-    g.add(loop);
-  }
-
-  // Crisp TH3D Studio shipping / spec label decal on top corner + barcode bars
-  const sticker = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.34, bd * 0.26, r * 0.025), labelMat);
-  sticker.position.set(-bw * 0.27, -bd * 0.28, bh * 0.506);
-  g.add(sticker);
-  for (let i = 0; i < 3; i++) {
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.24, bd * 0.028, r * 0.03), seamMat);
-    bar.position.set(-bw * 0.27, -bd * 0.22 - i * bd * 0.055, bh * 0.512);
-    g.add(bar);
-  }
-
+  addPartMesh(THREE, g, geoms.box, boxMat, true, true);
+  addPartMesh(THREE, g, geoms.foil, foilMat, true, false);
+  addPartMesh(THREE, g, geoms.twine, twineMat, true, false);
+  addPartMesh(THREE, g, geoms.label, labelMat, false, false);
+  addPartMesh(THREE, g, geoms.seams, seamMat, false, false);
+  g.scale.setScalar(r);
   return g;
 }
 
@@ -2778,15 +2948,15 @@ export function createHeroPrizeMesh({ THREE, pbr = null, prize = {}, key = "" })
   if (rawKind === "gachapon" || rawKind === "capsule") {
     mesh = buildGachapon(THREE, r, color, pbr);
   } else if (rawKind === "chrome_skull" || rawKind === "skull") {
-    mesh = buildChromeSkull(THREE, r, color);
+    mesh = buildChromeSkull(THREE, r, color, pbr);
   } else if (rawKind === "silk_spool" || rawKind === "spool") {
-    mesh = buildSilkSpool(THREE, r, color);
+    mesh = buildSilkSpool(THREE, r, color, pbr);
   } else if (rawKind === "zombie_duck" || rawKind === "duck") {
-    mesh = buildZombieDuck(THREE, r, color);
+    mesh = buildZombieDuck(THREE, r, color, pbr);
   } else if (rawKind === "mystery_cube" || rawKind === "cube") {
-    mesh = buildMysteryCube(THREE, r, color);
+    mesh = buildMysteryCube(THREE, r, color, pbr);
   } else if (rawKind === "trophy") {
-    mesh = buildTrophy(THREE, r, color);
+    mesh = buildTrophy(THREE, r, color, pbr);
   } else if (rawKind === "plush_octopus" || rawKind === "octopus" || rawKind === "plush") {
     mesh = buildPlushOctopus(THREE, r, color, pbr);
   } else if (rawKind === "maker_loot_box" || rawKind === "loot_box" || rawKind === "box") {

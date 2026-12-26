@@ -189,15 +189,15 @@ PRIZE_SHAPES_BY_KIND: dict[str, dict] = {
         ),
     },
     "trophy": {
-        "mass": 1.22,
-        "mu": 0.65,
+        "mass": 1.18,
+        "mu": 0.68,
         "spheres": (
-            (0.24, 0.24, -0.56, 0.44),
-            (0.24, -0.24, -0.56, 0.44),
-            (-0.24, 0.24, -0.56, 0.44),
-            (-0.24, -0.24, -0.56, 0.44),
-            (0.0, 0.0, -0.06, 0.64),
-            (0.0, 0.0, 0.36, 0.64),
+            (0.24, 0.24, -0.54, 0.46),
+            (0.24, -0.24, -0.54, 0.46),
+            (-0.24, 0.24, -0.54, 0.46),
+            (-0.24, -0.24, -0.54, 0.46),
+            (0.0, 0.0, -0.04, 0.74),
+            (0.0, 0.0, 0.34, 0.70),
         ),
     },
     "plush_octopus": {
@@ -214,18 +214,18 @@ PRIZE_SHAPES_BY_KIND: dict[str, dict] = {
         ),
     },
     "maker_loot_box": {
-        "mass": 1.14,
-        "mu": 0.75,
+        "mass": 1.12,
+        "mu": 0.78,
         "spheres": (
-            (0.0, 0.0, 0.0, 0.72),
-            (0.42, 0.32, 0.32, 0.40),
-            (0.42, 0.32, -0.32, 0.40),
-            (0.42, -0.32, 0.32, 0.40),
-            (0.42, -0.32, -0.32, 0.40),
-            (-0.42, 0.32, 0.32, 0.40),
-            (-0.42, 0.32, -0.32, 0.40),
-            (-0.42, -0.32, 0.32, 0.40),
-            (-0.42, -0.32, -0.32, 0.40),
+            (0.0, 0.0, 0.0, 0.78),
+            (0.35, 0.32, 0.32, 0.40),
+            (0.35, 0.32, -0.32, 0.40),
+            (0.35, -0.32, 0.32, 0.40),
+            (0.35, -0.32, -0.32, 0.40),
+            (-0.35, 0.32, 0.32, 0.40),
+            (-0.35, 0.32, -0.32, 0.40),
+            (-0.35, -0.32, 0.32, 0.40),
+            (-0.35, -0.32, -0.32, 0.40),
         ),
     },
 }
@@ -358,6 +358,7 @@ _WEB3D_MIME = {
 }
 _TEXTURE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 _STL_NAME_RE = re.compile(r"^[a-z0-9_-]+\.stl$")
+_TOY_STL_NAME_RE = re.compile(r"^toy-[a-z0-9_-]+\.stl$")
 
 
 # --- Compiled Zero-Dependency Rust 240 Hz Physics DLL Bridge (auto-fallback to Python) ---
@@ -890,7 +891,7 @@ class Prize:
     pid: int
     x: float
     d: float
-    radius: float = 16.0
+    radius: float = 18.4
     color: str = "#39ff6a"
     held: bool = False
     won: bool = False
@@ -1131,8 +1132,8 @@ class NecroClawMachine:
                 jitter_xy: float,
                 falling: bool,
                 tilt: float,
-                r_min: float = 14.0,
-                r_max: float = 20.5,
+                r_min: float = 16.1,
+                r_max: float = 23.6,
             ) -> None:
                 nonlocal pid
                 kind = kind_bag[(pid - 1) % len(kind_bag)]
@@ -1177,65 +1178,58 @@ class NecroClawMachine:
 
             # Layer 1a (20 toys): wall-to-wall perimeter ring pressing visibly against all 4 glass walls & chute exterior
             wall_ring_pts = (
-                # Front glass (D~25) right of chute
-                (172.0, 26.0), (222.0, 25.0), (274.0, 25.0), (326.0, 25.0), (376.0, 26.0),
-                # Right glass (X~398)
-                (398.0, 74.0), (398.0, 134.0), (398.0, 198.0), (398.0, 262.0), (398.0, 326.0),
-                # Rear glass (D~399)
-                (364.0, 398.0), (294.0, 399.0), (224.0, 399.0), (154.0, 399.0), (84.0, 398.0),
-                # Left glass (X~30) behind chute
-                (30.0, 344.0), (30.0, 280.0), (30.0, 216.0), (30.0, 152.0),
-                # Chute right exterior seam (X~168, D~84)
-                (168.0, 84.0),
+                # Front glass (D~29) right of chute
+                (176.0, 29.0), (226.0, 28.0), (276.0, 28.0), (326.0, 28.0), (373.0, 29.0),
+                # Right glass (X~395)
+                (395.0, 82.0), (395.0, 142.0), (395.0, 202.0), (395.0, 262.0), (395.0, 322.0),
+                # Rear glass (D~396)
+                (362.0, 396.0), (294.0, 396.0), (226.0, 396.0), (158.0, 396.0), (90.0, 396.0),
+                # Left glass (X~34) behind chute
+                (34.0, 344.0), (34.0, 280.0), (34.0, 218.0), (34.0, 156.0),
+                # Chute right exterior seam (X~174, D~88)
+                (174.0, 88.0),
             )
             for wx_p, wd_p in wall_ring_pts:
-                _add_toy(wx_p, wd_p, None, 2.0, False, 0.08, 16.5, 20.5)
+                _add_toy(wx_p, wd_p, None, 2.0, False, 0.08, 19.0, 23.6)
 
-            # Layer 1b (25 toys): tight equilateral hex bed (pitch=41.5mm, row_dy=35.9mm) forming tripod pockets
-            p_hex = 41.5
+            # Layer 1b (25 toys): +15% scaled equilateral hex bed (p_hex=45.6 mm, dy=39.5 mm) forming tight pockets
+            p_hex = 45.6
             dy_hex = p_hex * 0.8660254
-            x0, d0 = 152.0, 154.0
-            for row in range(5):
+            x0, d0 = 152.0, 166.0
+            for row in range(4):
                 x_off = (0.5 * p_hex) if (row % 2 == 1) else 0.0
                 for col in range(5):
-                    _add_toy(x0 + col * p_hex + x_off, d0 + row * dy_hex, None, 1.2, False, 0.08, 18.2, 20.5)
+                    _add_toy(x0 + col * p_hex + x_off, d0 + row * dy_hex, None, 0.8, False, 0.06, 21.0, 23.6)
+            # 5 floor fillers: 3 front-right pocket + 2 behind-chute pocket (eliminating bare deck patches)
+            floor_fillers = (
+                (226.0, 92.0), (282.0, 92.0), (338.0, 92.0),
+                (88.0, 198.0), (88.0, 286.0),
+            )
+            for wx_p, wd_p in floor_fillers:
+                _add_toy(wx_p, wd_p, None, 1.4, False, 0.06, 19.6, 23.4)
 
-            # Layer 2 (20 toys): seated in Layer-1 tripod saddles + chute/wall shoulders (Z ~ 108..118 mm)
+            # Layer 2 (20 toys): exact Layer-1 tripod centroids + wall/chute shoulders (Z ~ 116..126 mm)
             hex_l2: list[tuple[float, float, float]] = []
-            for row in range(4):
+            for row in range(3):
                 x_off = (0.5 * p_hex) if (row % 2 == 0) else 0.0
                 for col in range(4):
                     sx = x0 + col * p_hex + x_off
-                    sd = d0 + (row + 0.52) * dy_hex
-                    hex_l2.append((sx, sd, 114.0))
+                    sd = d0 + (row + 0.56) * dy_hex
+                    hex_l2.append((sx, sd, 122.0))
+            # 8 extra Layer-2 shoulder toys spanning front-right, behind-chute & rear pit
             hex_l2.extend([
-                (204.0, 56.0, 110.0), (268.0, 56.0, 110.0),
-                (348.0, 98.0, 110.0), (92.0, 202.0, 110.0),
+                (204.0, 58.0, 118.0), (262.0, 58.0, 118.0), (324.0, 58.0, 118.0),
+                (118.0, 178.0, 118.0), (118.0, 252.0, 118.0),
+                (194.0, 326.0, 120.0), (256.0, 326.0, 120.0), (318.0, 326.0, 120.0),
             ])
             for hwx, hwd, hwz in hex_l2:
-                _add_toy(hwx, hwd, hwz, 1.0, True, 0.22, 16.0, 19.5)
+                _add_toy(hwx, hwd, hwz, 0.8, True, 0.18, 19.2, 22.8)
 
-            # Layer 3 (10 toys): clean 41.5mm-spaced tripod lattice over Layer 2 (Z ~ 128..146 mm!)
-            hex_l3 = (
-                (x0 + 1.0 * p_hex, d0 + 0.95 * dy_hex, 140.0),
-                (x0 + 2.0 * p_hex, d0 + 0.95 * dy_hex, 140.0),
-                (x0 + 3.0 * p_hex, d0 + 0.95 * dy_hex, 140.0),
-                (x0 + 0.5 * p_hex, d0 + 1.95 * dy_hex, 142.0),
-                (x0 + 1.5 * p_hex, d0 + 1.95 * dy_hex, 144.0),
-                (x0 + 2.5 * p_hex, d0 + 1.95 * dy_hex, 144.0),
-                (x0 + 3.5 * p_hex, d0 + 1.95 * dy_hex, 142.0),
-                (x0 + 1.0 * p_hex, d0 + 2.95 * dy_hex, 140.0),
-                (x0 + 2.0 * p_hex, d0 + 2.95 * dy_hex, 142.0),
-                (x0 + 3.0 * p_hex, d0 + 2.95 * dy_hex, 140.0),
-            )
-            for hwx, hwd, hwz in hex_l3:
-                _add_toy(hwx, hwd, hwz, 0.8, True, 0.28, 14.0, 17.8)
-
-            # Pre-settle 75-toy 3-layer pit cleanly with zero overlaps
+            # Pre-settle Layers 1+2 cleanly into locked tripod pockets
             saved_phase = self.drop_phase
             self.drop_phase = "IDLE"
             if _NATIVE_PHYSICS_LIB is not None:
-                n_pr = self._sync_prizes_to_native()
+                n_l12 = self._sync_prizes_to_native()
                 c_in = self._native_claw_in
                 c_in.interact_claw = 0
                 c_in.grip_stage = 0
@@ -1249,7 +1243,38 @@ class NecroClawMachine:
                 c_in.filt_pinch_in = 0.0
                 c_in.paddle_vel_in = 0.0
                 c_in.paddle_target_until_in = -1.0
-                c_in.n_substeps = 110
+                c_in.n_substeps = 130
+                _NATIVE_PHYSICS_LIB.step_pile_and_claw(
+                    self._native_buf,
+                    n_l12,
+                    _NATIVE_SHAPES_ARR,
+                    _NATIVE_N_SHAPES,
+                    ctypes.byref(c_in),
+                    ctypes.byref(self._native_out),
+                )
+                self._sync_prizes_from_native(n_l12)
+
+            # Layer 3 (10 toys): exact Layer-2 interior tripod pockets in reachable playable center
+            # Seated gently from Z=144..148 so they settle rock-solidly in stable 3-point pockets!
+            hex_l3 = (
+                (x0 + 1.0 * p_hex, d0 + 1.00 * dy_hex, 144.0),
+                (x0 + 2.0 * p_hex, d0 + 1.00 * dy_hex, 146.0),
+                (x0 + 3.0 * p_hex, d0 + 1.00 * dy_hex, 144.0),
+                (x0 + 1.5 * p_hex, d0 + 1.92 * dy_hex, 146.0),
+                (x0 + 2.5 * p_hex, d0 + 1.92 * dy_hex, 148.0),
+                (x0 + 3.4 * p_hex, d0 + 1.92 * dy_hex, 144.0),
+                (x0 + 1.0 * p_hex, d0 + 2.68 * dy_hex, 144.0),
+                (x0 + 2.0 * p_hex, d0 + 2.68 * dy_hex, 146.0),
+                (x0 + 3.0 * p_hex, d0 + 2.68 * dy_hex, 144.0),
+                (x0 + 2.0 * p_hex, d0 + 3.45 * dy_hex, 142.0),
+            )
+            for hwx, hwd, hwz in hex_l3:
+                _add_toy(hwx, hwd, hwz, 0.6, True, 0.18, 16.1, 20.6)
+
+            if _NATIVE_PHYSICS_LIB is not None:
+                n_pr = self._sync_prizes_to_native()
+                c_in = self._native_claw_in
+                c_in.n_substeps = 130
                 _NATIVE_PHYSICS_LIB.step_pile_and_claw(
                     self._native_buf,
                     n_pr,
@@ -1263,7 +1288,7 @@ class NecroClawMachine:
                     n_pr,
                     _NATIVE_SHAPES_ARR,
                     _NATIVE_N_SHAPES,
-                    48,
+                    64,
                 )
                 self._sync_prizes_from_native(n_pr)
             else:
@@ -2576,7 +2601,7 @@ class NecroClawMachine:
                 )
             if struck:
                 any_paddle_struck = True
-            if self.drop_phase == "GRIPPING" and self.e > 2.0:
+            if self.drop_phase == "GRIPPING" and self.e > 4.6:
                 self._stall_accum = self._stall_accum * 0.82 + pinch_f * 0.18
                 peak_stall_thresh = 24000.0 * max(0.35, min(2.4, (1.18 * self.grip_ma) / 450.0))
                 if self._stall_accum >= peak_stall_thresh or (stalled and pinch_f >= peak_stall_thresh * 1.52):
@@ -2702,7 +2727,7 @@ class NecroClawMachine:
             self.ty = self.y
 
         # TMC2209 StallGuard: freeze claw jaws snugly flush on the prize surface!
-        if self.drop_phase == "GRIPPING" and stalled_now and self.e > 2.0:
+        if self.drop_phase == "GRIPPING" and stalled_now and self.e > 4.6:
             self._grip_stall_hit = True
             self.te = self.e
 
@@ -3092,7 +3117,20 @@ class NecroClawMachine:
             fb.fill_rect(65, 22, 6, hf)
             fb.text(76, 24, f"X:{int(self.x):3d}")
             fb.text(76, 35, f"D:{int(self.d):3d}")
-            fb.text(76, 46, "DROP:OK" if self.can_drop() else "CHUTE!")
+            if self.can_drop():
+                drop_lbl = "DROP:OK"
+            elif self.drop_phase != "IDLE" or self.y > 2.0:
+                drop_lbl = {
+                    "LOWERING": "DROP..",
+                    "GRIPPING": "GRIP..",
+                    "SETTLING": "SETTLE",
+                    "LIFTING": "LIFT..",
+                    "CARRYING": "CARRY",
+                    "RELEASING": "OPEN..",
+                }.get(self.drop_phase, "BUSY")
+            else:
+                drop_lbl = "CHUTE!"
+            fb.text(76, 46, drop_lbl)
         elif m == "WIN":
             inv = int(self.sim_time * 5) % 2 == 0
             if inv:
@@ -3196,6 +3234,7 @@ class NecroClawMachine:
                 "vx": round(self._prev_vx, 2),
                 "vd": round(self._prev_vd, 2),
                 "vy": round(self._prev_y_vel, 2),
+                "claw_vy": round(self._claw_vy, 2),
                 "ve": round(self._prev_e_vel, 2),
                 "swing_x": round(self.swing_x, 3),
                 "swing_d": round(self.swing_d, 3),
@@ -3553,6 +3592,31 @@ def _make_handler(machine: NecroClawMachine):
                     self._json(404, {"ok": False, "error": "stl_not_found"})
                 except Exception as exc:
                     self._json(500, {"ok": False, "error": f"stl_error: {exc}"})
+            elif raw_path.startswith("/api/v1/toy_stl/"):
+                raw_part = raw_path[len("/api/v1/toy_stl/"):]
+                dec_part = decoded_path[len("/api/v1/toy_stl/"):]
+                if (
+                    not raw_part
+                    or raw_part != dec_part
+                    or ".." in dec_part
+                    or "/" in dec_part
+                    or "\\" in dec_part
+                    or "\x00" in dec_part
+                ):
+                    self._json(404, {"ok": False, "error": "invalid_toy_stl_name"})
+                    return
+                norm_part = dec_part if dec_part.endswith(".stl") else f"{dec_part}.stl"
+                if not _TOY_STL_NAME_RE.match(norm_part):
+                    self._json(404, {"ok": False, "error": "invalid_toy_stl_name"})
+                    return
+                try:
+                    assets = _load_sim3d_assets()
+                    stl_bytes = assets.get_toy_stl_bytes(norm_part)
+                    self._send_bytes(200, "application/octet-stream", stl_bytes, cache_control="public, max-age=3600")
+                except (FileNotFoundError, KeyError, ValueError):
+                    self._json(404, {"ok": False, "error": "toy_stl_not_found"})
+                except Exception as exc:
+                    self._json(500, {"ok": False, "error": f"toy_stl_error: {exc}"})
             elif raw_path == "/sim3d":
                 html_path = WEB3D_DIR / "sim3d.html"
                 if not html_path.is_file():

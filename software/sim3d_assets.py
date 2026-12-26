@@ -28,10 +28,13 @@ import numpy as np
 SOFTWARE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SOFTWARE_DIR.parent
 STL_DIR = REPO_ROOT / "stl"
+TOY_STL_DIR = STL_DIR / "toys"
 
 # Strict basename whitelist: lowercase ASCII, digits, underscores, hyphens, ending in .stl
 _STL_NAME_RE = re.compile(r"^[a-z0-9_-]+\.stl$")
 _STL_STEM_RE = re.compile(r"^[a-z0-9_-]+$")
+_TOY_STL_NAME_RE = re.compile(r"^toy-[a-z0-9_-]+\.stl$")
+_TOY_STL_STEM_RE = re.compile(r"^toy-[a-z0-9_-]+$")
 _BINARY_STL_DTYPE = np.dtype(
     [("normal", "<f4", 3), ("verts", "<f4", (3, 3)), ("attr", "<u2")]
 )
@@ -40,7 +43,19 @@ _BINARY_STL_DTYPE = np.dtype(
 _CACHE_LOCK = threading.RLock()
 _AVAILABLE_FILES: dict[str, Path] | None = None
 _STL_BYTES_CACHE: dict[str, bytes] = {}
+_TOY_STL_BYTES_CACHE: dict[str, bytes] = {}
 _MANIFEST_CACHE: dict[str, Any] | None = None
+
+_TOY_STL_KIND_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("toy-gachapon", "gachapon"),
+    ("toy-chrome-skull", "chrome_skull"),
+    ("toy-silk-spool", "silk_spool"),
+    ("toy-zombie-duck", "zombie_duck"),
+    ("toy-mystery-cube", "mystery_cube"),
+    ("toy-trophy", "trophy"),
+    ("toy-plush-octopus", "plush_octopus"),
+    ("toy-maker-loot-box", "maker_loot_box"),
+)
 
 # ---------------------------------------------------------------------------
 # Machine coordinate constants (CAD right-handed Z-up, mm)
@@ -595,6 +610,79 @@ def get_stl_bytes(name: str) -> bytes:
         return data
 
 
+def _scan_toy_stl_files() -> dict[str, Path]:
+    found: dict[str, Path] = {}
+    if TOY_STL_DIR.is_dir():
+        for p in sorted(TOY_STL_DIR.glob("toy-*.stl")):
+            if _TOY_STL_NAME_RE.fullmatch(p.name) and p.is_file():
+                found[p.name] = p
+    return found
+
+
+def _normalize_toy_stl_name(name: str) -> str:
+    """Validate strictly against traversal and return canonical `toy-<name>.stl`."""
+    if not isinstance(name, str) or not name:
+        raise FileNotFoundError(f"Invalid toy STL name: {name!r}")
+    if "/" in name or "\\" in name or ".." in name or "\x00" in name:
+        raise FileNotFoundError(f"Invalid toy STL path: {name!r}")
+    if _TOY_STL_NAME_RE.fullmatch(name):
+        canonical = name
+    elif _TOY_STL_STEM_RE.fullmatch(name):
+        canonical = f"{name}.stl"
+    else:
+        raise FileNotFoundError(f"Invalid toy STL name format: {name!r}")
+    files = _scan_toy_stl_files()
+    if canonical not in files:
+        raise FileNotFoundError(f"Unknown toy STL part: {name!r}")
+    return canonical
+
+
+def _infer_toy_stl_kind(filename: str) -> str:
+    stem = filename[:-4] if filename.endswith(".stl") else filename
+    for prefix, kind in _TOY_STL_KIND_PREFIXES:
+        if stem == prefix or stem.startswith(f"{prefix}-"):
+            return kind
+    return stem[4:].replace("-", "_") if stem.startswith("toy-") else stem.replace("-", "_")
+
+
+def list_toy_stl_names() -> list[str]:
+    """Return sorted list of valid printable toy STL filenames in `stl/toys/`."""
+    return sorted(_scan_toy_stl_files().keys())
+
+
+def get_toy_stl_bytes(name: str) -> bytes:
+    """Return cached binary STL bytes for a printable toy in `stl/toys/`.
+
+    Enforces strict whitelist regex `^toy-[a-z0-9_-]+\\.stl$` and verifies the file
+    exists inside `stl/toys/`. Raises `FileNotFoundError` on invalid or unknown names.
+    """
+    canonical = _normalize_toy_stl_name(name)
+    with _CACHE_LOCK:
+        cached = _TOY_STL_BYTES_CACHE.get(canonical)
+        if cached is not None:
+            return cached
+        path = _scan_toy_stl_files()[canonical]
+        data = path.read_bytes()
+        _TOY_STL_BYTES_CACHE[canonical] = data
+        return data
+
+
+def _build_toy_stls_manifest() -> dict[str, Any]:
+    toy_stls: dict[str, Any] = {}
+    for name, path in _scan_toy_stl_files().items():
+        raw = get_toy_stl_bytes(name)
+        size_mm, bounds_mm, tri_count = _parse_stl_bounds_fast(raw, path)
+        toy_stls[name] = {
+            "filename": name,
+            "url": f"/api/v1/toy_stl/{name}",
+            "kind": _infer_toy_stl_kind(name),
+            "size_mm": size_mm,
+            "bounds_mm": bounds_mm,
+            "triangles": tri_count,
+        }
+    return toy_stls
+
+
 def _build_hardware_kinematics() -> dict[str, Any]:
     """Exact STEP world hardware tables extracted from `cad/claw-machine.step`."""
     extrusions_2040 = [
@@ -880,12 +968,15 @@ def _build_manifest() -> dict[str, Any]:
         }
 
     hw = _build_hardware_kinematics()
+    toy_stls = _build_toy_stls_manifest()
 
     return {
         "version": "2.0",
         "title": "NecroClaw STEP-Verified 3D Asset Manifest",
         "stl_url_prefix": "/api/v1/stl/",
         "stl_count": len(parts),
+        "toy_stl_url_prefix": "/api/v1/toy_stl/",
+        "toy_stls": toy_stls,
         "step_reference": {
             "source_file": "cad/claw-machine.step",
             "claw_x_mm": STEP_REF_CLAW_X,
@@ -972,6 +1063,10 @@ def get_manifest_dict() -> dict[str, Any]:
     with _CACHE_LOCK:
         if _MANIFEST_CACHE is None:
             _MANIFEST_CACHE = _build_manifest()
+        elif not _MANIFEST_CACHE.get("toy_stls") and TOY_STL_DIR.is_dir():
+            fresh_toys = _build_toy_stls_manifest()
+            if fresh_toys:
+                _MANIFEST_CACHE["toy_stls"] = fresh_toys
         return copy.deepcopy(_MANIFEST_CACHE)
 
 

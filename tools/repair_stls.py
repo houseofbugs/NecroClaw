@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Deterministic STL repair, reorientation, and accessory generator for NecroClaw.
 
+Production B-Rep edge rounding & STEP synchronization lives in `tools/round_printed_parts.py`
+(pass `--round-brep` here to delegate directly via `uv run --python 3.11 --with build123d ...`).
+This script also preserves the standalone `manifold3d` mesh-repair & verification fallback.
+
 Fixes every geometry defect identified in the ClaudeMachine -> NecroClaw audit:
   1. Splits `carriage.stl` into `carriage.stl` (main body) and `carriage-belt-clamp.stl`.
   2. Heals `claw-cage.stl` from 3 severed 120-degree wedges (8.8 mm gap) into one
@@ -308,6 +312,16 @@ def verify_stl(p: Path) -> bool:
 
 
 def main() -> int:
+    if "--round-brep" in sys.argv[1:]:
+        import subprocess
+        cmd = [
+            "uv", "run", "--python", "3.11",
+            "--with", "build123d", "--with", "trimesh", "--with", "scipy", "--with", "numpy",
+            "python", "-u", str(ROOT / "tools" / "round_printed_parts.py"),
+        ]
+        print("Delegating to production B-Rep edge rounding pipeline:", " ".join(cmd))
+        return subprocess.call(cmd, cwd=str(ROOT))
+
     if "--only-esp32-holder" in sys.argv[1:]:
         print("=== NecroClaw: Regenerating ONLY stl/esp32-holder.stl ===")
         esp32_holder = build_esp32_holder()

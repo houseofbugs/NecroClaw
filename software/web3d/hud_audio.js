@@ -1,12 +1,12 @@
 /**
  * NecroClaw 3D Simulator — HUD Controller, 12864 ST7920 LCD Decoder,
- * RTX Control Bindings & WebAudio Piezo Engine.
+ * RTX Control Bindings, WebAudio Piezo & Ender 3 Stepper Motion Audio Engine.
  *
  * Exports:
  *   createHudAudio({
  *     onState, onLcdCanvas, onCameraPreset, onLcdTheme,
- *     onToggleRayTrace, onToggleAutoPt, onToggleWorld, onToggleGlass, onSnap
- *   }) -> { start(), stop(), getLcdCanvas(), setMuted(bool), updateRenderStatus(info) }
+ *     onToggleRtx, onToggleRayTrace, onToggleAutoPt, onToggleWorld, onToggleGlass, onSnap
+ *   }) -> { start(), stop(), getLcdCanvas(), isStickActive(), setMuted(bool), updateRenderStatus(info), updateMotionAudio(velInfo) }
  */
 
 const LCD_W = 128;
@@ -45,7 +45,6 @@ class PiezoAudio {
   }
 
   unlock() {
-    if (this.unlocked) return;
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
@@ -84,6 +83,298 @@ class PiezoAudio {
   }
 }
 
+function clampNum(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+/**
+ * Procedural Ender 3 / TMC2209 Stepper + GT2 Belt / V-Wheel Motion Synthesizer.
+ * Shares PiezoAudio's AudioContext, lazy-inits once running, zero per-frame allocations.
+ */
+class StepperMotionAudio {
+  constructor(piezo) {
+    this.piezo = piezo;
+    this.ready = false;
+    this.isBlurred = false;
+    this.isAudible = false;
+    this.lastActiveMs = 0;
+
+    this.masterLp = null;
+    this.masterGain = null;
+    this.xResFilter = null;
+
+    // Voice 1: X-Carriage NEMA-17 (40 mm/rev, 5.0 full-steps/mm)
+    this.xOsc1 = null;
+    this.xOsc2 = null;
+    this.xGain = null;
+
+    // Voice 2: Dual-D Depth NEMA-17s (+0.3% chorus detune)
+    this.dOsc1 = null;
+    this.dOsc2 = null;
+    this.dGain = null;
+
+    // Voice 3: Hoist Y-Spool Stepper (113.1 mm/rev)
+    this.yOsc1 = null;
+    this.yOsc2 = null;
+    this.yGain = null;
+
+    // Voice 4: Claw E T8x2 Leadscrew Stepper (2.0 mm/rev)
+    this.eOsc = null;
+    this.eGain = null;
+
+    // Voice 5: GT2 Belt & Delrin V-Wheel rolling texture
+    this.rollSrc = null;
+    this.rollBp = null;
+    this.rollGain = null;
+  }
+
+  ensureInit() {
+    if (this.ready) return true;
+    const ctx = this.piezo?.ctx;
+    if (!ctx || ctx.state !== "running") return false;
+
+    try {
+      const t = ctx.currentTime;
+      const harmScale = Math.pow(10, -14 / 20); // -14 dB 2nd harmonic
+
+      // Master motion low-pass (2300 Hz) & gain
+      this.masterLp = ctx.createBiquadFilter();
+      this.masterLp.type = "lowpass";
+      this.masterLp.frequency.setValueAtTime(2300, t);
+      this.masterLp.Q.setValueAtTime(0.7, t);
+
+      this.masterGain = ctx.createGain();
+      this.masterGain.gain.setValueAtTime(0.0, t);
+      this.masterLp.connect(this.masterGain);
+      this.masterGain.connect(ctx.destination);
+
+      // 2020-extrusion structural resonance peaking filter (780 Hz, Q=1.6, +4 dB)
+      this.xResFilter = ctx.createBiquadFilter();
+      this.xResFilter.type = "peaking";
+      this.xResFilter.frequency.setValueAtTime(780, t);
+      this.xResFilter.Q.setValueAtTime(1.6, t);
+      this.xResFilter.gain.setValueAtTime(4.0, t);
+      this.xResFilter.connect(this.masterLp);
+
+      // Voice 1: X-Carriage NEMA-17
+      this.xGain = ctx.createGain();
+      this.xGain.gain.setValueAtTime(0.0, t);
+      this.xGain.connect(this.xResFilter);
+
+      this.xOsc1 = ctx.createOscillator();
+      this.xOsc1.type = "triangle";
+      this.xOsc1.frequency.setValueAtTime(48, t);
+      this.xOsc1.connect(this.xGain);
+
+      const xHarmGain = ctx.createGain();
+      xHarmGain.gain.setValueAtTime(harmScale, t);
+      xHarmGain.connect(this.xGain);
+      this.xOsc2 = ctx.createOscillator();
+      this.xOsc2.type = "sawtooth";
+      this.xOsc2.frequency.setValueAtTime(96, t);
+      this.xOsc2.connect(xHarmGain);
+
+      // Voice 2: Dual-D Depth NEMA-17s (+0.3% chorus detune)
+      this.dGain = ctx.createGain();
+      this.dGain.gain.setValueAtTime(0.0, t);
+      this.dGain.connect(this.masterLp);
+
+      this.dOsc1 = ctx.createOscillator();
+      this.dOsc1.type = "triangle";
+      this.dOsc1.frequency.setValueAtTime(48, t);
+      this.dOsc1.connect(this.dGain);
+
+      const dHarmGain = ctx.createGain();
+      dHarmGain.gain.setValueAtTime(harmScale, t);
+      dHarmGain.connect(this.dGain);
+      this.dOsc2 = ctx.createOscillator();
+      this.dOsc2.type = "sawtooth";
+      this.dOsc2.frequency.setValueAtTime(96, t);
+      this.dOsc2.connect(dHarmGain);
+
+      // Voice 3: Hoist Y-Spool Stepper (warm triangle + sine hum)
+      this.yGain = ctx.createGain();
+      this.yGain.gain.setValueAtTime(0.0, t);
+      this.yGain.connect(this.masterLp);
+
+      this.yOsc1 = ctx.createOscillator();
+      this.yOsc1.type = "triangle";
+      this.yOsc1.frequency.setValueAtTime(42, t);
+      this.yOsc1.connect(this.yGain);
+
+      const ySineGain = ctx.createGain();
+      ySineGain.gain.setValueAtTime(0.55, t);
+      ySineGain.connect(this.yGain);
+      this.yOsc2 = ctx.createOscillator();
+      this.yOsc2.type = "sine";
+      this.yOsc2.frequency.setValueAtTime(42, t);
+      this.yOsc2.connect(ySineGain);
+
+      // Voice 4: Claw E T8x2 Leadscrew Stepper (Ender 3 Z-leadscrew hum)
+      this.eGain = ctx.createGain();
+      this.eGain.gain.setValueAtTime(0.0, t);
+      this.eGain.connect(this.masterLp);
+
+      this.eOsc = ctx.createOscillator();
+      this.eOsc.type = "triangle";
+      this.eOsc.frequency.setValueAtTime(60, t);
+      this.eOsc.connect(this.eGain);
+
+      // Voice 5: GT2 Belt & Delrin V-Wheel rolling texture (1.5 s looping filtered noise)
+      const bufLen = Math.max(1024, Math.round(ctx.sampleRate * 1.5));
+      const noiseBuf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      let lp = 0.0;
+      for (let i = 0; i < bufLen; i++) {
+        const w = Math.random() * 2.0 - 1.0;
+        lp = lp * 0.72 + w * 0.28;
+        data[i] = lp;
+      }
+      // Crossfade loop seam (last 256 samples) for click-free infinite looping
+      const fadeN = Math.min(256, Math.floor(bufLen / 8));
+      for (let i = 0; i < fadeN; i++) {
+        const k = i / fadeN;
+        data[bufLen - fadeN + i] = data[bufLen - fadeN + i] * (1.0 - k) + data[i] * k;
+      }
+
+      this.rollBp = ctx.createBiquadFilter();
+      this.rollBp.type = "bandpass";
+      this.rollBp.frequency.setValueAtTime(140, t);
+      this.rollBp.Q.setValueAtTime(2.0, t);
+
+      this.rollGain = ctx.createGain();
+      this.rollGain.gain.setValueAtTime(0.0, t);
+      this.rollBp.connect(this.rollGain);
+      this.rollGain.connect(this.masterLp);
+
+      this.rollSrc = ctx.createBufferSource();
+      this.rollSrc.buffer = noiseBuf;
+      this.rollSrc.loop = true;
+      this.rollSrc.connect(this.rollBp);
+
+      this.xOsc1.start(t);
+      this.xOsc2.start(t);
+      this.dOsc1.start(t);
+      this.dOsc2.start(t);
+      this.yOsc1.start(t);
+      this.yOsc2.start(t);
+      this.eOsc.start(t);
+      this.rollSrc.start(t);
+
+      this.ready = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  silence() {
+    this.isAudible = false;
+    if (!this.ready) return;
+    const ctx = this.piezo?.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const tau = 0.022;
+    this.masterGain.gain.setTargetAtTime(0.0, t, tau);
+    this.xGain.gain.setTargetAtTime(0.0, t, tau);
+    this.dGain.gain.setTargetAtTime(0.0, t, tau);
+    this.yGain.gain.setTargetAtTime(0.0, t, tau);
+    this.eGain.gain.setTargetAtTime(0.0, t, tau);
+    this.rollGain.gain.setTargetAtTime(0.0, t, tau);
+  }
+
+  setBlurred(blurred) {
+    this.isBlurred = Boolean(blurred);
+    if (this.isBlurred) this.silence();
+  }
+
+  tickIdle(nowMs) {
+    if (this.piezo?.muted || document.hidden || this.isBlurred) {
+      if (this.isAudible) this.silence();
+      return;
+    }
+    if (this.isAudible && nowMs - this.lastActiveMs > 180) {
+      this.silence();
+    }
+  }
+
+  update(vel = {}) {
+    if (this.piezo?.muted || document.hidden || this.isBlurred) {
+      if (this.isAudible) this.silence();
+      return;
+    }
+
+    const ax = Math.abs(Number(vel.vx ?? 0));
+    const ad = Math.abs(Number(vel.vd ?? 0));
+    const aspool = Math.abs(Number(vel.spoolVy ?? vel.vy ?? 0));
+    const ae = Math.abs(Number(vel.ve ?? 0));
+    const hasVel = ax > 0.6 || ad > 0.6 || aspool > 0.6 || ae > 0.08;
+
+    const nowMs = performance.now();
+    if (!hasVel) {
+      if (this.isAudible && nowMs - this.lastActiveMs > 180) {
+        this.silence();
+      } else if (this.ready && this.isAudible) {
+        // Taper voice gains smoothly while waiting for the 180 ms idle cutoff
+        const t = this.piezo.ctx.currentTime;
+        const tau = 0.022;
+        this.xGain.gain.setTargetAtTime(0.0, t, tau);
+        this.dGain.gain.setTargetAtTime(0.0, t, tau);
+        this.yGain.gain.setTargetAtTime(0.0, t, tau);
+        this.eGain.gain.setTargetAtTime(0.0, t, tau);
+        this.rollGain.gain.setTargetAtTime(0.0, t, tau);
+      }
+      return;
+    }
+
+    this.lastActiveMs = nowMs;
+    if (!this.ensureInit()) return;
+
+    const ctx = this.piezo.ctx;
+    if (!ctx || ctx.state !== "running") return;
+    const t = ctx.currentTime;
+    const tau = 0.022;
+
+    // Voice 1: X-Carriage NEMA-17 (5.0 full-steps/mm)
+    const fx = clampNum(ax * 5.0, 24, 1050);
+    const gx = ax > 0.6 ? 0.34 * clampNum(0.24 + (ax / 180.0) * 0.76, 0.0, 1.0) : 0.0;
+    this.xOsc1.frequency.setTargetAtTime(fx, t, tau);
+    this.xOsc2.frequency.setTargetAtTime(fx * 2.0, t, tau);
+    this.xGain.gain.setTargetAtTime(gx, t, tau);
+
+    // Voice 2: Dual-D Depth NEMA-17s (+0.3% chorus detune -> 5.015)
+    const fd = clampNum(ad * 5.015, 24, 1050);
+    const gd = ad > 0.6 ? 0.34 * clampNum(0.24 + (ad / 180.0) * 0.76, 0.0, 1.0) : 0.0;
+    this.dOsc1.frequency.setTargetAtTime(fd, t, tau);
+    this.dOsc2.frequency.setTargetAtTime(fd * 2.0, t, tau);
+    this.dGain.gain.setTargetAtTime(gd, t, tau);
+
+    // Voice 3: Hoist Y-Spool Stepper (113.1 mm/rev -> 3.6 Hz/(mm/s))
+    const fy = clampNum(aspool * 3.6, 28, 340);
+    const gy = aspool > 0.6 ? 0.32 * clampNum(0.26 + (aspool / 75.0) * 0.74, 0.0, 1.0) : 0.0;
+    this.yOsc1.frequency.setTargetAtTime(fy, t, tau);
+    this.yOsc2.frequency.setTargetAtTime(fy, t, tau);
+    this.yGain.gain.setTargetAtTime(gy, t, tau);
+
+    // Voice 4: Claw E T8x2 Leadscrew Stepper (2.0 mm/rev -> 100 Hz/(mm/s))
+    const fe = clampNum(ae * 100.0, 45, 820);
+    const ge = ae > 0.08 ? 0.30 * clampNum(0.28 + (ae / 6.5) * 0.72, 0.0, 1.0) : 0.0;
+    this.eOsc.frequency.setTargetAtTime(fe, t, tau);
+    this.eGain.gain.setTargetAtTime(ge, t, tau);
+
+    // Voice 5: GT2 Belt & Delrin V-Wheel rolling texture
+    const totalSpeed = Math.hypot(ax, ad) + aspool * 0.65;
+    const fRoll = clampNum(80.0 + totalSpeed * 1.3, 80.0, 1800.0);
+    const gRoll = totalSpeed > 1.0 ? 0.16 * clampNum(totalSpeed / 200.0, 0.08, 1.0) : 0.0;
+    this.rollBp.frequency.setTargetAtTime(fRoll, t, tau);
+    this.rollGain.gain.setTargetAtTime(gRoll, t, tau);
+
+    // Master envelope (peak combined gain ~0.032)
+    this.masterGain.gain.setTargetAtTime(0.032, t, tau);
+    this.isAudible = true;
+  }
+}
+
 export function createHudAudio({
   onState,
   onLcdCanvas,
@@ -107,6 +398,11 @@ export function createHudAudio({
   const texCtx = texCanvas.getContext("2d", { alpha: false });
 
   const audio = new PiezoAudio();
+  const motionAudio = new StepperMotionAudio(audio);
+  let lastExternalMotionMs = 0;
+  let motionIdleTimerId = null;
+  let lastServerMuted = null;
+  let lastLocalMuteMs = 0;
   let themeKey = "green";
   let lastLcdB64 = "";
   let lastSfxSeq = null;
@@ -202,16 +498,18 @@ export function createHudAudio({
     const badge = document.getElementById("rtx-badge");
     const fill = document.getElementById("rtx-conv-fill");
     const isPt = info.mode === "pathtrace";
+    const isLite = info.mode === "lite";
     const isFast = info.mode === "fast";
     if (badge) {
       badge.classList.toggle("pathtrace", isPt);
+      badge.classList.toggle("rtx-lite", isLite);
       badge.classList.toggle("rtx-off", isFast);
     }
 
     if (info.gpuName) setText("rtx-gpu-label", info.gpuName);
     const modeLabel = isPt
       ? "PATH TRACING"
-      : (isFast ? "RTX OFF • TURBO" : (info.statusLabel || "REALTIME RTX"));
+      : (isLite ? "RTX LITE" : (isFast ? "RTX OFF • TURBO" : "RTX BALANCED"));
     setText("rtx-mode-label", modeLabel);
 
     if (isPt) {
@@ -226,17 +524,22 @@ export function createHudAudio({
         fill.style.width = `${pct}%`;
       }
     } else {
-      const fpsText = typeof info.fps === "number" && info.fps > 0
-        ? `${Math.round(info.fps)} FPS`
-        : (isFast ? "MAX FPS" : "60HZ HDR");
+      const hasFps = typeof info.fps === "number" && info.fps > 0;
+      const hasMs = typeof info.frameMs === "number" && info.frameMs > 0;
+      const fpsText = hasFps
+        ? (hasMs ? `${Math.round(info.fps)} FPS • ${info.frameMs.toFixed(1)}ms` : `${Math.round(info.fps)} FPS`)
+        : (isFast ? "MAX FPS" : (isLite ? "RTX LITE" : "60HZ HDR"));
       setText("rtx-spp-label", fpsText);
       if (fill) fill.style.width = "100%";
     }
 
     const rtxBtn = document.getElementById("btn-rtx");
     if (rtxBtn) {
-      rtxBtn.classList.toggle("active-green", !isFast);
-      rtxBtn.textContent = isFast ? "RTX: OFF (R)" : "RTX: ON (R)";
+      rtxBtn.classList.toggle("active-green", !isFast && !isLite);
+      rtxBtn.classList.toggle("active-cyan", isLite);
+      rtxBtn.textContent = isFast
+        ? "RTX: OFF (R)"
+        : (isLite ? "RTX: LITE (R)" : "RTX: BALANCED (R)");
     }
     const rtBtn = document.getElementById("btn-raytrace");
     if (rtBtn) {
@@ -397,6 +700,17 @@ export function createHudAudio({
 
     if (st.lcd_b64) decodeAndPaintLcd(st.lcd_b64);
 
+    if (typeof st.muted === "boolean" && st.muted !== lastServerMuted && performance.now() - lastLocalMuteMs > 300) {
+      lastServerMuted = st.muted;
+      audio.setMuted(st.muted);
+      if (st.muted) motionAudio.silence();
+      const muteBtn = document.getElementById("mute-btn");
+      if (muteBtn) {
+        muteBtn.classList.toggle("muted", st.muted);
+        muteBtn.textContent = st.muted ? "🔇 MUTED" : "🔊 SFX";
+      }
+    }
+
     if (typeof st.sfx_seq === "number") {
       if (lastSfxSeq === null) {
         lastSfxSeq = st.sfx_seq;
@@ -486,13 +800,17 @@ export function createHudAudio({
   }
 
   function setMute(muted) {
-    audio.setMuted(muted);
+    const flag = Boolean(muted);
+    lastLocalMuteMs = performance.now();
+    lastServerMuted = flag;
+    audio.setMuted(flag);
+    if (flag) motionAudio.silence();
     const btn = document.getElementById("mute-btn");
     if (btn) {
-      btn.classList.toggle("muted", muted);
-      btn.textContent = muted ? "🔇 MUTED" : "🔊 SFX";
+      btn.classList.toggle("muted", flag);
+      btn.textContent = flag ? "🔇 MUTED" : "🔊 SFX";
     }
-    simInput("mute", { muted });
+    simInput("mute", { muted: flag });
   }
 
   function toggleTheme() {
@@ -691,7 +1009,16 @@ export function createHudAudio({
       const dir = keyToDir(String(e.key || "").toLowerCase());
       if (dir) setDirHeld(dir, false);
     });
-    window.addEventListener("blur", clearHeldDirs);
+    window.addEventListener("blur", () => {
+      clearHeldDirs();
+      motionAudio.setBlurred(true);
+    });
+    window.addEventListener("focus", () => {
+      motionAudio.setBlurred(false);
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) motionAudio.silence();
+    });
   }
 
   // Lightweight Web Gamepad fallback (ONLY active when native Windows winmm poller is off)
@@ -818,6 +1145,16 @@ export function createHudAudio({
       latestBusyMotion = (st.phase && st.phase !== "IDLE") || Math.abs(st.vx || 0) > 0.5 || Math.abs(st.vd || 0) > 0.5 || Math.abs(st.vy || 0) > 0.5;
       if (onState) onState(st);
       const now = performance.now();
+      if (now - lastExternalMotionMs > 250) {
+        motionAudio.update({
+          vx: Number(st.vx ?? 0),
+          vd: Number(st.vd ?? 0),
+          vy: Number(st.claw_vy ?? st.vy ?? 0),
+          spoolVy: Number(st.vy ?? 0),
+          ve: Number(st.ve ?? 0),
+          active: latestBusyMotion,
+        });
+      }
       const domKey = `${st.sfx_seq}|${st.mode}|${st.phase}|${st.hud_mode}|${st.grip_stage}|${st.arcade_mode}`;
       if (domKey !== lastDomKey || now - lastDomUpdateMs >= 50) {
         lastDomKey = domKey;
@@ -860,10 +1197,14 @@ export function createHudAudio({
       jogKeepAliveId = window.setInterval(() => {
         if (heldDirs.size > 0 && !document.hidden) pushJogVelocity(true);
       }, 120);
+      motionIdleTimerId = window.setInterval(() => {
+        motionAudio.tickIdle(performance.now());
+      }, 90);
     },
     stop() {
       polling = false;
       clearHeldDirs();
+      motionAudio.silence();
       if (timerId !== null) {
         clearTimeout(timerId);
         timerId = null;
@@ -876,6 +1217,10 @@ export function createHudAudio({
         clearInterval(jogKeepAliveId);
         jogKeepAliveId = null;
       }
+      if (motionIdleTimerId !== null) {
+        clearInterval(motionIdleTimerId);
+        motionIdleTimerId = null;
+      }
     },
     getLcdCanvas() {
       return texCanvas;
@@ -885,5 +1230,9 @@ export function createHudAudio({
     },
     setMuted: setMute,
     updateRenderStatus,
+    updateMotionAudio(velInfo) {
+      lastExternalMotionMs = performance.now();
+      motionAudio.update(velInfo);
+    },
   };
 }

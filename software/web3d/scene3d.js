@@ -140,7 +140,7 @@ function solveClawLinkage(e, lk) {
   return { fingerRotX, linkRotX };
 }
 
-export function createScene3D({ container, onStats, onRenderStatus, onError } = {}) {
+export function createScene3D({ container, onStats, onRenderStatus, onMotionAudio, onError } = {}) {
   let active = null;
   let pendingState = null;
   let pendingLcdCanvas = null;
@@ -187,10 +187,13 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       return;
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.0));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(container.clientWidth, container.clientHeight);
+    if ("transmissionResolutionScale" in renderer) renderer.transmissionResolutionScale = 0.5;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.02;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -279,7 +282,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     const keyLight = new THREE.DirectionalLight(0xfff4e6, 2.65);
     keyLight.position.set(5.8, 10.2, 6.2);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(4096, 4096);
+    keyLight.shadow.mapSize.set(2048, 2048);
     keyLight.shadow.camera.near = 2;
     keyLight.shadow.camera.far = 26;
     const sh = 5.4;
@@ -768,6 +771,103 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       rawGeom.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
     }
 
+    /**
+     * Computes angle-thresholded creased vertex normals on non-indexed STL
+     * BufferGeometries: buckets area-weighted face normals by vertex quantized
+     * to 1e-3 mm and sums adjacent faces whose unit normal dot >= cosThreshold
+     * (42 deg default), keeping position/normal/uv non-indexed & intact.
+     */
+    function computeCreasedNormals(geom, cosThreshold = Math.cos(degToRad(42))) {
+      const posAttr = geom?.attributes?.position;
+      if (!posAttr || geom.index) {
+        geom?.computeVertexNormals?.();
+        return;
+      }
+      const count = posAttr.count;
+      const triCount = Math.floor(count / 3);
+      if (triCount === 0) return;
+
+      const faceW = new Float32Array(triCount * 3); // area-weighted face normals
+      const faceU = new Float32Array(triCount * 3); // unit face normals
+      const buckets = new Map();
+
+      for (let t = 0; t < triCount; t++) {
+        const i0 = t * 3;
+        const i1 = i0 + 1;
+        const i2 = i0 + 2;
+        const ax = posAttr.getX(i0), ay = posAttr.getY(i0), az = posAttr.getZ(i0);
+        const bx = posAttr.getX(i1), by = posAttr.getY(i1), bz = posAttr.getZ(i1);
+        const cx = posAttr.getX(i2), cy = posAttr.getY(i2), cz = posAttr.getZ(i2);
+
+        const ux = bx - ax, uy = by - ay, uz = bz - az;
+        const vx = cx - ax, vy = cy - ay, vz = cz - az;
+        const nx = uy * vz - uz * vy;
+        const ny = uz * vx - ux * vz;
+        const nz = ux * vy - uy * vx;
+        const len = Math.hypot(nx, ny, nz);
+
+        faceW[i0] = nx;
+        faceW[i1] = ny;
+        faceW[i2] = nz;
+        if (len > 1e-12) {
+          const inv = 1.0 / len;
+          faceU[i0] = nx * inv;
+          faceU[i1] = ny * inv;
+          faceU[i2] = nz * inv;
+        } else {
+          faceU[i0] = 0;
+          faceU[i1] = 0;
+          faceU[i2] = 1;
+        }
+
+        const k0 = `${Math.round(ax * 1000)},${Math.round(ay * 1000)},${Math.round(az * 1000)}`;
+        const k1 = `${Math.round(bx * 1000)},${Math.round(by * 1000)},${Math.round(bz * 1000)}`;
+        const k2 = `${Math.round(cx * 1000)},${Math.round(cy * 1000)},${Math.round(cz * 1000)}`;
+        let b0 = buckets.get(k0); if (!b0) { b0 = []; buckets.set(k0, b0); } b0.push(t);
+        let b1 = buckets.get(k1); if (!b1) { b1 = []; buckets.set(k1, b1); } b1.push(t);
+        let b2 = buckets.get(k2); if (!b2) { b2 = []; buckets.set(k2, b2); } b2.push(t);
+      }
+
+      const normals = new Float32Array(count * 3);
+      for (let i = 0; i < triCount * 3; i++) {
+        const t = (i / 3) | 0;
+        const t3 = t * 3;
+        const tux = faceU[t3];
+        const tuy = faceU[t3 + 1];
+        const tuz = faceU[t3 + 2];
+
+        const key = `${Math.round(posAttr.getX(i) * 1000)},${Math.round(posAttr.getY(i) * 1000)},${Math.round(posAttr.getZ(i) * 1000)}`;
+        const list = buckets.get(key);
+        let sx = 0;
+        let sy = 0;
+        let sz = 0;
+        if (list) {
+          for (let j = 0; j < list.length; j++) {
+            const nt3 = list[j] * 3;
+            const dot = tux * faceU[nt3] + tuy * faceU[nt3 + 1] + tuz * faceU[nt3 + 2];
+            if (dot >= cosThreshold) {
+              sx += faceW[nt3];
+              sy += faceW[nt3 + 1];
+              sz += faceW[nt3 + 2];
+            }
+          }
+        }
+        const slen = Math.hypot(sx, sy, sz);
+        const o3 = i * 3;
+        if (slen > 1e-12) {
+          const inv = 1.0 / slen;
+          normals[o3] = sx * inv;
+          normals[o3 + 1] = sy * inv;
+          normals[o3 + 2] = sz * inv;
+        } else {
+          normals[o3] = tux;
+          normals[o3 + 1] = tuy;
+          normals[o3 + 2] = tuz;
+        }
+      }
+      geom.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+    }
+
     function createPartMaterial(name, info) {
       const m = info.material || {};
       const color = m.color || "#262a31";
@@ -823,7 +923,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
           rawGeom.computeBoundingBox();
           const center = rawGeom.boundingBox.getCenter(new THREE.Vector3());
           rawGeom.translate(-center.x, -center.y, -center.z);
-          rawGeom.computeVertexNormals();
+          computeCreasedNormals(rawGeom);
 
           const mat = createPartMaterial(name, info);
 
@@ -870,6 +970,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
           if (loaded === total) {
             rtx.setSsrSelects(pbr.envMeshes);
             rtx.markDirty("scene");
+            renderer.shadowMap.needsUpdate = true;
           }
         }
       }));
@@ -877,6 +978,11 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
 
     // --- Hero Ray-Tracing Showcase Prizes ---
     const prizeMeshes = new Map();
+
+    let currentFps = 0;
+    let currentFrameMs = 0;
+    let fpsFrames = 0;
+    let fpsLastMs = performance.now();
 
     // --- Dual-Mode RTX Pipeline ---
     const rtx = createRtxPipeline({
@@ -889,6 +995,8 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
         if (onRenderStatus) {
           onRenderStatus({
             ...info,
+            fps: currentFps,
+            frameMs: currentFrameMs,
             autoPt: rtx.isAutoPt(),
             env: pbr.getEnvironmentPreset(),
             cutaway: pbr.getCutaway(),
@@ -898,12 +1006,8 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
     });
     rtx.setSsrSelects(pbr.envMeshes);
     rtx.setNonPhysicalHelpers([keepoutGroup]);
-    // Sync acrylic/gachapon transmission immediately (supports ?mode=fast / ?rtx=0)
-    pbr.setRtxMaterialQuality(rtx.isRtxEnabled());
-
-    let currentFps = 0;
-    let fpsFrames = 0;
-    let fpsLastMs = performance.now();
+    // Sync acrylic/gachapon dielectric glass quality immediately
+    pbr.setRtxMaterialQuality(rtx.usesDielectricGlass(), rtx.isPathTraceMode());
 
     const pushUiStatus = () => {
       if (onRenderStatus) {
@@ -913,6 +1017,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
           maxSamples: rtx.getMaxSamples(),
           gpuName: rtx.getGpuName(),
           fps: currentFps,
+          frameMs: currentFrameMs,
           autoPt: rtx.isAutoPt(),
           env: pbr.getEnvironmentPreset(),
           cutaway: pbr.getCutaway(),
@@ -920,15 +1025,17 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       }
     };
 
-    // --- Live Simulation State Sync + Sub-Frame 60-240 FPS Interpolation ---
+    // --- Live Simulation State Sync + Monotonic Sim-Time Dead-Reckoning ---
     let latestState = null;
     let lastSig = "";
     let hadFirstState = false;
     let hasAppliedLed = false;
     let stateRecvMs = performance.now();
+    let visSimTime = 0;
+    let hasSimTime = false;
     let isMovingVisually = false;
 
-    const kinTarget = { x: 0, d: 0, y: 0, clawY: 0, beltSlack: 0, e: 0, swingX: 0, swingD: 0, paddleDeg: 0, vx: 0, vd: 0, vy: 0, clawVy: 0, ve: 0 };
+    const kinTarget = { x: 0, d: 0, y: 0, clawY: 0, beltSlack: 0, e: 0, swingX: 0, swingD: 0, paddleDeg: 0, vx: 0, vd: 0, vy: 0, clawVy: 0, ve: 0, simTime: 0 };
     const kinVis = { x: 0, d: 0, y: 0, clawY: 0, beltSlack: 0, e: 0, swingX: 0, swingD: 0, paddleDeg: 0 };
     const prizeStates = new Map(); // id -> { mesh, tx, td, tz, trx, try, trz, cx, cd, cz, crx, cry, crz, visible, active }
     const _kinPose = { x: 0, d: 0, y: 0, claw_y: 0, belt_slack: 0, swing_x: 0, swing_d: 0, wheel_x_rad: 0, wheel_d_rad: 0, pulley_x_rad: 0, pulley_d_rad: 0, spool_rad: 0, screw_rad: 0 };
@@ -957,10 +1064,24 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       kinTarget.vx = Number(st.vx ?? 0);
       kinTarget.vd = Number(st.vd ?? 0);
       kinTarget.vy = Number(st.vy ?? 0);
-      kinTarget.clawVy = st.claw_vy !== undefined
-        ? Number(st.claw_vy)
-        : (stSlack > 0.2 ? 0.0 : kinTarget.vy);
+      kinTarget.clawVy = Number(st.claw_vy ?? (stSlack > 0.2 ? 0.0 : kinTarget.vy));
       kinTarget.ve = Number(st.ve ?? 0);
+
+      if (st.sim_time !== undefined && Number.isFinite(Number(st.sim_time))) {
+        const nextSimTime = Number(st.sim_time);
+        kinTarget.simTime = nextSimTime;
+        if (!hasSimTime) {
+          visSimTime = nextSimTime;
+          hasSimTime = true;
+        } else {
+          const err = nextSimTime - visSimTime;
+          if (Math.abs(err) > 0.12) {
+            visSimTime = nextSimTime;
+          } else if (err > 0) {
+            visSimTime += err * 0.35;
+          }
+        }
+      }
 
       // Snap visual state instantaneously on very first packet so initial frame is exact
       if (!hadFirstState) {
@@ -1004,6 +1125,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
             mesh = createHeroPrizeMesh({ THREE, pbr, prize: pr, key });
             prizesGroup.add(mesh);
             prizeMeshes.set(key, mesh);
+            renderer.shadowMap.needsUpdate = true;
           }
           const r = pr.r ?? pr.radius ?? 16.0;
           const pz = pr.z !== undefined ? pr.z : (deckZ + r);
@@ -1035,6 +1157,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
             prizesGroup.remove(mesh);
             prizeMeshes.delete(id);
             prizeStates.delete(id);
+            renderer.shadowMap.needsUpdate = true;
           }
         }
       }
@@ -1042,6 +1165,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       // Snap live-tracking camera presets once on first real state so ?cam=6 hits carriage dead-on
       if (!hadFirstState) {
         hadFirstState = true;
+        renderer.shadowMap.needsUpdate = true;
         updateVisualKinematics(stateRecvMs, 1.0);
         if (!userOrbited && ["2", "6", "7"].includes(String(initialCamParam))) {
           setPreset(initialCamParam, true);
@@ -1055,14 +1179,24 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
         return;
       }
 
-      // Light dead-reckoning lead up to 24 ms between polls for silky 120-240 Hz motion
-      const leadDt = Math.min(0.024, Math.max(0, (now - stateRecvMs) * 0.001));
+      // Monotonic client sim-time dead-reckoning lead up to 20 ms between polls
+      const serverMoving =
+        Math.abs(kinTarget.vx) > 0.05 ||
+        Math.abs(kinTarget.vd) > 0.05 ||
+        Math.abs(kinTarget.vy) > 0.05 ||
+        Math.abs(kinTarget.clawVy) > 0.05 ||
+        Math.abs(kinTarget.ve) > 0.05;
+      if (hasSimTime && frameDt < 0.5 && (serverMoving || isMovingVisually)) {
+        visSimTime += Math.min(frameDt, 0.05);
+      }
+      const leadDt = hasSimTime
+        ? clamp(visSimTime - kinTarget.simTime, 0.0, 0.020)
+        : clamp((now - stateRecvMs) * 0.001, 0.0, 0.020);
+
       const goalX = clamp(kinTarget.x + kinTarget.vx * leadDt, 0.0, 246.0);
       const goalD = clamp(kinTarget.d + kinTarget.vd * leadDt, 0.0, 255.0);
       const goalY = clamp(kinTarget.y + kinTarget.vy * leadDt, 0.0, 220.0);
       const goalClawY = clamp(Math.min(goalY, kinTarget.clawY + kinTarget.clawVy * leadDt), 0.0, 220.0);
-      const slackDelta = Math.max(0.0, goalY - goalClawY) - Math.max(0.0, kinTarget.y - kinTarget.clawY);
-      const goalSlack = Math.max(0.0, kinTarget.beltSlack + slackDelta);
       const goalE = clamp(kinTarget.e + kinTarget.ve * leadDt, 0.0, eMaxMm);
 
       const alpha = 1.0 - Math.exp(-Math.min(frameDt, 0.1) * 48.0);
@@ -1072,7 +1206,11 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       kinVis.d = blend(kinVis.d, goalD);
       kinVis.y = blend(kinVis.y, goalY);
       kinVis.clawY = blend(kinVis.clawY, goalClawY);
-      kinVis.beltSlack = blend(kinVis.beltSlack, goalSlack);
+      const targetSlack = Math.max(0.0, kinVis.y - kinVis.clawY);
+      const alphaSlack = 1.0 - Math.exp(-Math.min(frameDt, 0.1) * 24.0);
+      kinVis.beltSlack = Math.abs(targetSlack - kinVis.beltSlack) < 0.0015
+        ? targetSlack
+        : kinVis.beltSlack + (targetSlack - kinVis.beltSlack) * alphaSlack;
       kinVis.e = blend(kinVis.e, goalE);
       kinVis.swingX = blend(kinVis.swingX, kinTarget.swingX);
       kinVis.swingD = blend(kinVis.swingD, kinTarget.swingD);
@@ -1173,9 +1311,13 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
         Math.abs(goalD - kinVis.d) > 0.02 ||
         Math.abs(goalY - kinVis.y) > 0.02 ||
         Math.abs(goalClawY - kinVis.clawY) > 0.02 ||
-        Math.abs(goalSlack - kinVis.beltSlack) > 0.02 ||
+        Math.abs(targetSlack - kinVis.beltSlack) > 0.02 ||
         Math.abs(kinTarget.swingX - swingX) > 0.02 ||
         Math.abs(kinTarget.swingD - swingD) > 0.02;
+
+      if (isMovingVisually) {
+        renderer.shadowMap.needsUpdate = true;
+      }
 
       const sig = `${Math.round(clawX * 10)}|${Math.round(clawD * 10)}|${Math.round(hoistY * 10)}|${Math.round(clawY * 10)}|${Math.round(beltSlack * 10)}|${Math.round(gripE * 20)}|${Math.round(swingX * 10)}|${Math.round(swingD * 10)}|${Math.round(paddleDeg * 10)}${prizeMotion}`;
       if (sig !== lastSig) {
@@ -1189,6 +1331,17 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
         const tgt = cadToThree(clawX, clawD, deckZ);
         camera.position.set(cp[0], cp[1], cp[2]);
         controls.target.set(tgt[0], tgt[1], tgt[2]);
+      }
+
+      if (onMotionAudio) {
+        onMotionAudio({
+          vx: kinTarget.vx,
+          vd: kinTarget.vd,
+          vy: kinTarget.clawVy,
+          spoolVy: kinTarget.vy,
+          ve: kinTarget.ve,
+          active: isMovingVisually,
+        });
       }
     }
 
@@ -1242,13 +1395,13 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
 
     function toggleRayTrace() {
       rtx.togglePathTrace();
-      pbr.setRtxMaterialQuality(rtx.isRtxEnabled());
+      pbr.setRtxMaterialQuality(rtx.usesDielectricGlass(), rtx.isPathTraceMode());
       pushUiStatus();
     }
 
     function toggleRtx() {
       rtx.toggleRtx();
-      pbr.setRtxMaterialQuality(rtx.isRtxEnabled());
+      pbr.setRtxMaterialQuality(rtx.usesDielectricGlass(), rtx.isPathTraceMode());
       pushUiStatus();
     }
 
@@ -1262,12 +1415,14 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       pbr.setEnvironmentPreset(next);
       rtx.setSsrSelects(pbr.envMeshes);
       rtx.markDirty("env");
+      renderer.shadowMap.needsUpdate = true;
       pushUiStatus();
     }
 
     function toggleCutaway() {
       pbr.setCutaway(!pbr.getCutaway());
       rtx.markDirty("scene");
+      renderer.shadowMap.needsUpdate = true;
       pushUiStatus();
     }
 
@@ -1322,6 +1477,7 @@ export function createScene3D({ container, onStats, onRenderStatus, onError } = 
       fpsFrames++;
       if (now - fpsLastMs >= 400) {
         currentFps = (fpsFrames * 1000) / Math.max(1, now - fpsLastMs);
+        currentFrameMs = currentFps > 0 ? 1000 / currentFps : 0;
         fpsFrames = 0;
         fpsLastMs = now;
         if (!rtx.isPathTracing()) pushUiStatus();

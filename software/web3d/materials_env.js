@@ -1918,12 +1918,20 @@ function buildStudioEnvironment(THREE, mats) {
 
   const cycMesh = new THREE.Mesh(cycGeo, mats.carbonCyclorama);
   cycMesh.name = "studio_cyclorama";
+  cycMesh.position.z = -2.4; // Sit 2.4 mm below plinth top (Z=0.0) to eliminate coplanar Z-fighting
   cycMesh.receiveShadow = true;
   group.add(cycMesh);
   ssrMeshes.push(cycMesh);
 
-  // Subtle recessed dark-steel circular plinth turntable halo flush at Z = 0.0..1.2
-  const plinth = makeCyl(THREE, group, 345, 355, 2.0, 64, 210, 210, -1.0, mats.darkSteel, Math.PI / 2, 0, 0, false, true);
+  // Subtle satin powder-coated circular plinth turntable flush at Z = 0.0 (no linear alu streaks)
+  const plinthMat = new THREE.MeshPhysicalMaterial({
+    color: 0x1c2228,
+    metalness: 0.45,
+    roughness: 0.42,
+    clearcoat: 0.22,
+    clearcoatRoughness: 0.35,
+  });
+  const plinth = makeCyl(THREE, group, 345, 355, 2.0, 64, 210, 210, -1.0, plinthMat, Math.PI / 2, 0, 0, false, true);
   ssrMeshes.push(plinth);
 
   // 3 Physical Emissive Softbox Area-Light Panels (aimed in local CAD Z-up space)
@@ -1960,11 +1968,11 @@ function buildStudioEnvironment(THREE, mats) {
 
   // Note: lookAt uses local space inside cadRoot cleanly!
   // 1) Overhead key softbox
-  addSoftbox(210, 120, 1080, 920, 420, 0xf8fbff, 7.2, [210, 210, 240]);
+  addSoftbox(210, 120, 1080, 920, 420, 0xf8fbff, 3.8, [210, 210, 240]);
   // 2) Tall left cool-white strip softbox
-  addSoftbox(-820, 140, 440, 240, 760, 0xd8ecff, 6.2, [210, 210, 280]);
+  addSoftbox(-820, 140, 440, 240, 760, 0xd8ecff, 3.4, [210, 210, 280]);
   // 3) Rear-right warm rim softbox
-  addSoftbox(1140, 560, 520, 380, 620, 0xffe0b8, 5.8, [210, 210, 260]);
+  addSoftbox(1140, 560, 520, 380, 620, 0xffe0b8, 3.2, [210, 210, 260]);
 
   return { group, ssrMeshes };
 }
@@ -2058,36 +2066,100 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
   let currentPreset = "garage";
   let isDisposed = false;
   let workshopPanoTex = null;
+  let workshopPanoHdr = null;
+  let rtxPathTraceMode = false;
 
-  function registerTransmissiveMaterial(mat, { rtxTransmission = 0.86, fastOpacity = 0.18 } = {}) {
-    if (!mat) return mat;
-    transmissiveEntries.set(mat, { rtxTransmission, fastOpacity });
-    if (!rtxMaterialQuality) {
+  /**
+   * Converts an HTMLImageElement panorama into a FloatType RGBA Equirectangular
+   * THREE.DataTexture (flipY=false, linear HDR with gentle overhead highlight lift)
+   * so BOTH WebGLRenderer IBL and three-gpu-pathtracer@0.0.23 preprocessEnvMap
+   * (which requires envMap.image.data TypedArray) work seamlessly.
+   */
+  function buildHdrDataTextureFromImage(img, w = 1024, h = 512) {
+    if (!img) return null;
+    try {
+      const c = createCanvas(w, h);
+      const ctx = c.getContext("2d");
+      ctx.drawImage(img, 0, 0, w, h);
+      const src = ctx.getImageData(0, 0, w, h).data;
+      const dst = new Float32Array(w * h * 4);
+      for (let cy = 0; cy < h; cy++) {
+        // flipY=false: row 0 = -Y nadir (canvas bottom), row h-1 = +Y zenith (canvas top)
+        const dy = h - 1 - cy;
+        for (let x = 0; x < w; x++) {
+          const sIdx = (cy * w + x) * 4;
+          const dIdx = (dy * w + x) * 4;
+          const sr = src[sIdx] / 255.0;
+          const sg = src[sIdx + 1] / 255.0;
+          const sb = src[sIdx + 2] / 255.0;
+          let lr = sr <= 0.04045 ? sr / 12.92 : Math.pow((sr + 0.055) / 1.055, 2.4);
+          let lg = sg <= 0.04045 ? sg / 12.92 : Math.pow((sg + 0.055) / 1.055, 2.4);
+          let lb = sb <= 0.04045 ? sb / 12.92 : Math.pow((sb + 0.055) / 1.055, 2.4);
+          // Mild HDR lift on bright workshop ceiling tubes/windows for realistic reflections & MIS
+          const luma = lr * 0.2126 + lg * 0.7152 + lb * 0.0722;
+          if (luma > 0.72) {
+            const t = (luma - 0.72) / 0.28;
+            const lift = 1.0 + t * t * 3.8;
+            lr *= lift;
+            lg *= lift;
+            lb *= lift;
+          }
+          dst[dIdx] = lr;
+          dst[dIdx + 1] = lg;
+          dst[dIdx + 2] = lb;
+          dst[dIdx + 3] = 1.0;
+        }
+      }
+      const hdrTex = new THREE.DataTexture(dst, w, h, THREE.RGBAFormat, THREE.FloatType);
+      hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+      hdrTex.colorSpace = THREE.LinearSRGBColorSpace;
+      hdrTex.wrapS = THREE.RepeatWrapping;
+      hdrTex.wrapT = THREE.ClampToEdgeWrapping;
+      hdrTex.magFilter = THREE.LinearFilter;
+      hdrTex.minFilter = THREE.LinearFilter;
+      hdrTex.generateMipmaps = false;
+      hdrTex.flipY = false;
+      hdrTex.needsUpdate = true;
+      allAllocatedTextures.add(hdrTex);
+      return hdrTex;
+    } catch {
+      return null;
+    }
+  }
+
+  function applyTransmissiveState(mat, cfg) {
+    if (!mat || !cfg) return;
+    const useDielectric = Boolean(rtxPathTraceMode) || (Boolean(rtxMaterialQuality) && !cfg.pathTraceOnly);
+    if (useDielectric) {
+      mat.transmission = cfg.rtxTransmission;
+      mat.opacity = 1.0;
+      mat.transparent = true;
+      mat.depthWrite = true;
+    } else {
       mat.transmission = 0.0;
-      mat.opacity = fastOpacity;
+      mat.opacity = cfg.fastOpacity;
       mat.transparent = true;
       mat.depthWrite = false;
-      mat.needsUpdate = true;
     }
+    mat.needsUpdate = true;
+  }
+
+  function registerTransmissiveMaterial(
+    mat,
+    { rtxTransmission = 0.86, fastOpacity = 0.18, pathTraceOnly = false } = {},
+  ) {
+    if (!mat) return mat;
+    const cfg = { rtxTransmission, fastOpacity, pathTraceOnly: Boolean(pathTraceOnly) };
+    transmissiveEntries.set(mat, cfg);
+    applyTransmissiveState(mat, cfg);
     return mat;
   }
 
-  function setRtxMaterialQuality(enabled) {
-    rtxMaterialQuality = Boolean(enabled);
+  function setRtxMaterialQuality(rtxEnabled, isPathTrace = false) {
+    rtxMaterialQuality = Boolean(rtxEnabled);
+    rtxPathTraceMode = Boolean(isPathTrace);
     for (const [mat, cfg] of transmissiveEntries.entries()) {
-      if (!mat) continue;
-      if (rtxMaterialQuality) {
-        mat.transmission = cfg.rtxTransmission;
-        mat.opacity = 1.0;
-        mat.transparent = true;
-        mat.depthWrite = true;
-      } else {
-        mat.transmission = 0.0;
-        mat.opacity = cfg.fastOpacity;
-        mat.transparent = true;
-        mat.depthWrite = false;
-      }
-      mat.needsUpdate = true;
+      applyTransmissiveState(mat, cfg);
     }
     return rtxMaterialQuality;
   }
@@ -2410,17 +2482,18 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
     if (p === "studio") {
       scene.environment = studioHdri;
       if ("environmentIntensity" in scene) {
-        scene.environmentIntensity = 1.15;
+        scene.environmentIntensity = 0.78;
       }
       scene.background = new THREE.Color(0x090b0f);
       if ("backgroundBlurriness" in scene) scene.backgroundBlurriness = 0.0;
       if ("backgroundIntensity" in scene) scene.backgroundIntensity = 1.0;
       scene.fog = null;
     } else {
-      // Bright, realistic 4800K DSLR-lit Maker Workshop — zero dark void fog!
-      scene.environment = workshopPanoTex || garageHdri;
+      // Bright, realistic 4800K DSLR-lit Maker Workshop — FloatType DataTexture IBL
+      // guarantees three-gpu-pathtracer@0.0.23 preprocessEnvMap compatibility!
+      scene.environment = workshopPanoHdr || garageHdri;
       if ("environmentIntensity" in scene) {
-        scene.environmentIntensity = workshopPanoTex ? 1.25 : 1.18;
+        scene.environmentIntensity = workshopPanoHdr ? 1.15 : 1.18;
       }
       scene.background = workshopPanoTex || new THREE.Color(0xcbd2da);
       if ("backgroundBlurriness" in scene) {
@@ -2581,6 +2654,11 @@ export function createMaterialsAndEnvironment({ THREE, renderer, scene, cadRoot 
   load2kTexture("maker_workshop_pano.jpg", { isColor: true, isEquirect: true }, (t) => {
     workshopPanoTex = t;
     textures.workshopPano = t;
+    const hdr = buildHdrDataTextureFromImage(t.image, 1024, 512);
+    if (hdr) {
+      workshopPanoHdr = hdr;
+      textures.workshopPanoHdr = hdr;
+    }
     if (currentPreset === "garage") {
       applyEnvironmentLighting("garage");
     }

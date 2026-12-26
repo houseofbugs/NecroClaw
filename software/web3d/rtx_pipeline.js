@@ -1,31 +1,24 @@
 /**
- * NecroClaw 3D Simulator — Dual-Mode RTX Rendering Pipeline.
+ * NecroClaw 3D Simulator — High-FPS 3-Tier RTX + BVH GPU Path-Tracing Pipeline.
  *
- * Mode 1 ("realtime", 60-120 FPS default):
- *   HDR HalfFloatType EffectComposer (non-MSAA for clean depth textures):
- *     RenderPass -> selective SSRPass (excluding transmissive acrylic!)
- *     -> GTAOPass -> UnrealBloomPass (threshold 1.08, strength 0.34, radius 0.55)
- *     -> SMAAPass -> OutputPass (ACESFilmicToneMapping + sRGB)
- *   Software GL (SwiftShader/llvmpipe) or any pass-init failure gracefully
- *   bypasses SSRPass/GTAOPass while preserving RenderPass + Bloom + OutputPass
- *   so rendering never throws or black-screens.
+ * Modes:
+ *   - "realtime"  (RTX BALANCED, default): HDR HalfFloat EffectComposer -> RenderPass
+ *                 -> lightweight GTAOPass (4 samples, 1-ring PD) -> GLSL3 NaN sanitize
+ *                 -> UnrealBloomPass -> SMAAPass -> OutputPass (ACESFilmic + sRGB)
+ *   - "lite"      (RTX LITE): HDR HalfFloat EffectComposer -> RenderPass -> sanitize
+ *                 -> UnrealBloomPass -> SMAAPass -> OutputPass (GTAO off, non-dielectric glass)
+ *   - "fast"      (RTX OFF • TURBO): direct single-pass WebGLRenderer (native MSAA)
+ *   - "pathtrace" (PATH TRACING): lazy-loaded `three-gpu-pathtracer@0.0.23` +
+ *                 `three-mesh-bvh@0.7.8` (3 bounces, 3 transmissive, renderScale 0.65,
+ *                 dynamicLowRes 0.35, 3x3 tiles, hard cap 96 SPP -> 0% GPU idle)
  *
- * Mode 2 ("pathtrace", physically accurate BVH GPU path tracer):
- *   Lazy-loads `three-gpu-pathtracer@0.0.23` (`WebGLPathTracer`) backed by
- *   `three-mesh-bvh@0.7.8`: 6 bounces, 6 transmissive bounces,
- *   filterGlossyFactor = 0.35, multipleImportanceSampling = true.
- *   Smart interaction: while orbiting or while scene motion is active, drops
- *   seamlessly to crisp "realtime" raster and resumes BVH path-tracing the
- *   moment motion stops (with ~4 Hz rebuild throttling when dirty).
- *
- * Supports URL query flag `?mode=pathtrace` and 1-click synchronous PNG
- * screenshot capture (`captureScreenshot(filename)`).
+ * Supports URL query flags `?mode=realtime|lite|fast|pathtrace` and 1-click
+ * synchronous PNG screenshot capture (`captureScreenshot(filename)`).
  */
 
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
-import { SSRPass } from "three/addons/postprocessing/SSRPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { SMAAPass } from "three/addons/postprocessing/SMAAPass.js";
@@ -34,8 +27,8 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 const AUTO_PT_IDLE_MS = 1800;
 const MOTION_SETTLE_MS = 220;
 const BVH_REBUILD_MIN_INTERVAL_MS = 250; // ~4 Hz throttle
-const MAX_PT_SAMPLES = 256; // Native desktop convergence cap -> 0% GPU idle once reached
-const MAX_PIXEL_RATIO = 2.0; // Native 100% 4K / HiDPI rendering
+const MAX_PT_SAMPLES = 96; // High-FPS convergence cap -> 0% GPU idle once reached
+const MAX_PIXEL_RATIO = 1.35; // High-FPS EffectComposer HiDPI target cap
 const MATRIX_EPSILON = 1e-5;
 
 function detectGpuInfo(renderer) {
@@ -120,6 +113,7 @@ function readInitialMode() {
     const m = (params.get("mode") || "").toLowerCase();
     const r = (params.get("rtx") || "").toLowerCase();
     if (m === "fast" || m === "off" || r === "0" || r === "false" || r === "off") return "fast";
+    if (m === "lite") return "lite";
     if (m === "pathtrace" || m === "pt") return "pathtrace";
   } catch {
     // Ignore non-browser environments
@@ -149,12 +143,19 @@ function dataUrlToBlob(dataUrl) {
 }
 
 export function createRtxPipeline({ THREE, renderer, scene, camera, container, onStatus }) {
+  let requestedMode = readInitialMode();
+  let autoPt = false;
+  let effectivePathTracing = false;
+  let pathTracer = null;
+  let ptLoading = false;
+  let currentSamples = 0;
+
   const emitStatus = (msg, extra = {}) => {
     if (typeof onStatus === "function") {
       try {
         onStatus({
           mode: requestedMode,
-          activeMode: effectivePathTracing ? "pathtrace" : "realtime",
+          activeMode: effectivePathTracing ? "pathtrace" : requestedMode,
           autoPt,
           samples: currentSamples,
           maxSamples: MAX_PT_SAMPLES,
@@ -188,17 +189,15 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
   let composer = null;
   let composerTarget = null;
   let renderPass = null;
-  let ssrPass = null;
   let gtaoPass = null;
   let sanitizePass = null;
   let bloomPass = null;
   let smaaPass = null;
   let outputPass = null;
 
-  let ssrSelects = [];
   let nonPhysicalHelpers = [];
   let hasGtao = false;
-  let hasSsr = false;
+  const hasSsr = false;
   let hasBloom = false;
   let hasSmaa = false;
 
@@ -208,7 +207,7 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
   try {
     composerTarget = new THREE.WebGLRenderTarget(effW, effH, {
       type: renderer.capabilities?.isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType,
-      samples: 0, // Non-MSAA so depth textures work cleanly with GTAOPass/SSRPass
+      samples: 0, // Non-MSAA so depth textures work cleanly with GTAOPass
       colorSpace: THREE.LinearSRGBColorSpace,
     });
   } catch {
@@ -221,53 +220,18 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
     renderPass = new RenderPass(scene, camera);
     composer.addPass(renderPass);
 
-    // SSRPass BEFORE GTAOPass: in Three r165 SSRPass re-renders into its internal
-    // beautyRenderTarget and composites SSR over it, so placing SSR before GTAO
-    // preserves BOTH screen-space reflections AND GTAO contact shadows.
-    // Keep SSRPass native render target types untouched — mutating texture.type
-    // after FBO creation feeds NaN into HalfFloat UnrealBloomPass mip chains.
-    if (!gpuInfo.isSoftwareGl) {
-      try {
-        ssrPass = new SSRPass({
-          renderer,
-          scene,
-          camera,
-          width: effW,
-          height: effH,
-          groundReflector: null,
-          selects: [],
-        });
-        ssrPass.thickness = 0.03;
-        ssrPass.maxDistance = 1.5;
-        ssrPass.opacity = 0.34;
-        ssrPass.fresnel = true;
-        ssrPass.distanceAttenuation = true;
-        ssrPass.infiniteThick = false;
-        ssrPass.bouncing = false;
-        ssrPass.blur = true;
-        ssrPass.enabled = false; // Enabled once setSsrSelects() receives valid opaque meshes
-
-        composer.addPass(ssrPass);
-        hasSsr = true;
-      } catch (err) {
-        console.warn("[RTX] SSRPass disabled:", err);
-        ssrPass = null;
-        hasSsr = false;
-      }
-    }
-
     if (!gpuInfo.isSoftwareGl) {
       try {
         gtaoPass = new GTAOPass(scene, camera, effW, effH);
         gtaoPass.output = GTAOPass.OUTPUT.Default;
-        gtaoPass.blendIntensity = 0.72;
+        gtaoPass.blendIntensity = 0.58;
         if (typeof gtaoPass.updateGtaoMaterial === "function") {
           gtaoPass.updateGtaoMaterial({
             radius: 0.32, // 32 mm in Three.js units (SCALE=0.01)
             distanceExponent: 1.8,
             thickness: 0.85,
             scale: 1.0,
-            samples: 6,
+            samples: 4,
             distanceFallOff: 1.0,
             screenSpaceRadius: false,
           });
@@ -277,12 +241,13 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
             lumaPhi: 10.0,
             depthPhi: 2.0,
             normalPhi: 3.0,
-            radius: 4,
+            radius: 3,
             radiusExponent: 1.0,
-            rings: 2,
-            samples: 6,
+            rings: 1,
+            samples: 4,
           });
         }
+        gtaoPass.enabled = requestedMode === "realtime";
         composer.addPass(gtaoPass);
         hasGtao = true;
       } catch (err) {
@@ -342,9 +307,9 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
     try {
       bloomPass = new UnrealBloomPass(
         new THREE.Vector2(effW, effH),
-        0.24, // subtle refined bloom — crisp EZNeo glow without blowing out silver LCD bezel
-        0.46, // radius
-        1.18  // threshold
+        0.16, // strength: crisp EZNeo & glowing eyes without clipping chrome motor caps
+        0.42, // radius
+        1.48  // threshold
       );
       composer.addPass(bloomPass);
       hasBloom = true;
@@ -375,23 +340,16 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
   } catch (err) {
     console.warn("[RTX] EffectComposer init failed; falling back to direct WebGLRenderer:", err);
     composer = null;
-    ssrPass = null;
     gtaoPass = null;
     bloomPass = null;
     smaaPass = null;
     outputPass = null;
-    hasSsr = false;
     hasGtao = false;
     hasBloom = false;
     hasSmaa = false;
   }
 
   // --- Mode, Auto-PT, Interaction & Path-Tracer State ---
-  let requestedMode = readInitialMode();
-  let autoPt = false;
-  let effectivePathTracing = false;
-  let pathTracer = null;
-  let ptLoading = false;
   let ptLoadPromise = null;
   let ptFailed = false;
   let ptSceneBuilt = false;
@@ -399,7 +357,6 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
   let ptCameraDirty = false;
   let ptMaterialsDirty = false;
   let ptEnvDirty = false;
-  let currentSamples = 0;
 
   let lastMotionTime = performance.now();
   let lastBvhBuildTime = 0;
@@ -409,26 +366,73 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
   // Snapshot camera matrices to auto-detect OrbitControls/preset motion
   const lastCamWorld = new THREE.Matrix4().copy(camera.matrixWorld);
   const lastCamProj = new THREE.Matrix4().copy(camera.projectionMatrix);
+  const convertedEnvCache = new WeakMap();
+  const ownedEnvTextures = new Set();
 
-  function setSsrSelects(meshArray) {
-    if (!Array.isArray(meshArray)) {
-      ssrSelects = [];
-    } else {
-      const seen = new Set();
-      ssrSelects = [];
-      for (const obj of meshArray) {
-        if (!obj || !obj.isMesh || seen.has(obj)) continue;
-        // Hard-exclude transmissive/transparent acrylic panels & raw shader meshes
-        if (isTransmissiveOrTransparent(obj.material)) continue;
-        if (isShaderOnlyMaterial(obj.material)) continue;
-        seen.add(obj);
-        ssrSelects.push(obj);
+  /**
+   * Defensive guard for three-gpu-pathtracer@0.0.23 preprocessEnvMap, which
+   * requires scene.environment.image.data to be a TypedArray (DataTexture).
+   * Converts any HTMLImageElement/Canvas envMap once into a FloatType DataTexture
+   * (or falls back to null if unreadable) so setScene/updateEnvironment never throw.
+   */
+  function ensurePtSafeEnvironment() {
+    const env = scene?.environment;
+    if (!env || env.image?.data) return null;
+    let converted = convertedEnvCache.get(env);
+    if (converted === undefined) {
+      converted = null;
+      try {
+        const img = env.image;
+        if (img && typeof document !== "undefined") {
+          const w = 512;
+          const h = 256;
+          const c = document.createElement("canvas");
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext("2d");
+          ctx.drawImage(img, 0, 0, w, h);
+          const src = ctx.getImageData(0, 0, w, h).data;
+          const dst = new Float32Array(w * h * 4);
+          for (let cy = 0; cy < h; cy++) {
+            const dy = h - 1 - cy;
+            for (let x = 0; x < w; x++) {
+              const si = (cy * w + x) * 4;
+              const di = (dy * w + x) * 4;
+              const sr = src[si] / 255.0;
+              const sg = src[si + 1] / 255.0;
+              const sb = src[si + 2] / 255.0;
+              dst[di] = sr <= 0.04045 ? sr / 12.92 : Math.pow((sr + 0.055) / 1.055, 2.4);
+              dst[di + 1] = sg <= 0.04045 ? sg / 12.92 : Math.pow((sg + 0.055) / 1.055, 2.4);
+              dst[di + 2] = sb <= 0.04045 ? sb / 12.92 : Math.pow((sb + 0.055) / 1.055, 2.4);
+              dst[di + 3] = 1.0;
+            }
+          }
+          const dt = new THREE.DataTexture(dst, w, h, THREE.RGBAFormat, THREE.FloatType);
+          dt.mapping = THREE.EquirectangularReflectionMapping;
+          dt.colorSpace = THREE.LinearSRGBColorSpace;
+          dt.wrapS = THREE.RepeatWrapping;
+          dt.wrapT = THREE.ClampToEdgeWrapping;
+          dt.magFilter = THREE.LinearFilter;
+          dt.minFilter = THREE.LinearFilter;
+          dt.generateMipmaps = false;
+          dt.flipY = false;
+          dt.needsUpdate = true;
+          converted = dt;
+          ownedEnvTextures.add(dt);
+        }
+      } catch {
+        converted = null;
       }
+      convertedEnvCache.set(env, converted);
     }
-    if (ssrPass) {
-      ssrPass.selects = ssrSelects;
-      ssrPass.enabled = !gpuInfo.isSoftwareGl && ssrSelects.length > 0;
-    }
+    scene.environment = converted;
+    return () => {
+      scene.environment = env;
+    };
+  }
+
+  function setSsrSelects(_meshArray) {
+    // SSRPass intentionally omitted in High-FPS 3-tier pipeline; retained as no-op for API compat.
   }
 
   function setNonPhysicalHelpers(objs) {
@@ -439,11 +443,11 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
   // Track pointer/wheel interactions on canvas so auto-PT & interactive orbit drop smoothly
   const onUserInteract = () => {
     lastMotionTime = performance.now();
-    if (autoPt && requestedMode === "realtime" && effectivePathTracing) {
+    if (autoPt && (requestedMode === "realtime" || requestedMode === "lite") && effectivePathTracing) {
       effectivePathTracing = false;
       currentSamples = 0;
       lastReportedSample = -1;
-      emitStatus("Realtime");
+      emitStatus(requestedMode === "lite" ? "RTX LITE" : "RTX BALANCED");
     }
   };
   const interactTarget = container || renderer.domElement;
@@ -471,21 +475,20 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
         if (disposed) return false;
 
         const pt = new WebGLPathTracer(renderer);
-        pt.bounces = 5;
-        pt.transmissiveBounces = 5;
+        pt.bounces = 3;
+        pt.transmissiveBounces = 3;
         pt.filterGlossyFactor = 0.35;
         pt.multipleImportanceSampling = true;
         pt.renderToCanvas = true;
         pt.synchronizeRenderSize = true;
-        pt.renderScale = 1.0;
-        pt.dynamicLowRes = false;
+        pt.renderScale = 0.65;
+        pt.dynamicLowRes = true;
+        pt.lowResScale = 0.35;
         pt.minSamples = 1;
         pt.renderDelay = 0;
         pt.fadeDuration = 0;
 
         if (pt.tiles?.set) {
-          // (3, 3) tiling keeps GPU duty cycle light and leaves plenty of
-          // headroom for concurrent games/apps.
           pt.tiles.set(3, 3);
         }
 
@@ -524,6 +527,7 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
     if (pathTracer.isCompiling) return false;
     const savedVisibility = [];
     const savedMaterials = [];
+    let restoreEnv = null;
     const hideObj = (obj) => {
       if (!obj || !obj.visible) return;
       savedVisibility.push([obj, obj.visible]);
@@ -592,6 +596,7 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
       // between setScene() calls (including the constructor's initial dummy scene).
       pathTracer._generator?.geometry?.clearGroups?.();
 
+      restoreEnv = ensurePtSafeEnvironment();
       pathTracer.setScene(scene, camera);
       lastCamWorld.copy(camera.matrixWorld);
       lastCamProj.copy(camera.projectionMatrix);
@@ -607,9 +612,14 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
     } catch (err) {
       console.error("[RTX] pathTracer.setScene() failed:", err);
       emitStatus(`Path-trace build error: ${err?.message || "unknown"}`);
-      ptSceneDirty = true;
+      ptSceneDirty = false;
+      ptFailed = true;
+      requestedMode = "realtime";
+      effectivePathTracing = false;
+      if (gtaoPass) gtaoPass.enabled = true;
       return false;
     } finally {
+      if (restoreEnv) restoreEnv();
       for (let i = savedMaterials.length - 1; i >= 0; i--) {
         const [obj, origMat] = savedMaterials[i];
         obj.material = origMat;
@@ -628,8 +638,7 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
         return;
       } catch (err) {
         console.warn("[RTX] EffectComposer render error; falling back to WebGLRenderer:", err);
-        // Disable heavy passes once if a runtime shader/target issue occurs
-        if (ssrPass) ssrPass.enabled = false;
+        // Disable GTAO once if a runtime shader/target issue occurs
         if (gtaoPass) gtaoPass.enabled = false;
         try {
           renderer.render(scene, camera);
@@ -681,20 +690,31 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
   function setMode(nextMode) {
     let target = "realtime";
     if (nextMode === "fast" || nextMode === "off") target = "fast";
+    else if (nextMode === "lite") target = "lite";
     else if (nextMode === "pathtrace") target = "pathtrace";
     requestedMode = target;
+    if (gtaoPass) {
+      gtaoPass.enabled = target === "realtime";
+    }
     if (target === "fast") {
       effectivePathTracing = false;
       currentSamples = 0;
       lastReportedSample = -1;
-      emitStatus("RTX OFF (Turbo)");
+      emitStatus("RTX OFF • TURBO");
+      return;
+    }
+    if (target === "lite") {
+      effectivePathTracing = false;
+      currentSamples = 0;
+      lastReportedSample = -1;
+      emitStatus("RTX LITE");
       return;
     }
     if (target === "realtime") {
       effectivePathTracing = false;
       currentSamples = 0;
       lastReportedSample = -1;
-      emitStatus("Realtime RTX");
+      emitStatus("RTX BALANCED");
       return;
     }
 
@@ -709,7 +729,11 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
   }
 
   function toggleRtx() {
-    setMode(requestedMode === "fast" ? "realtime" : "fast");
+    if (requestedMode === "realtime") setMode("lite");
+    else if (requestedMode === "lite") setMode("fast");
+    else if (requestedMode === "fast") setMode("realtime");
+    else if (requestedMode === "pathtrace") setMode("lite");
+    else setMode("realtime");
     return requestedMode;
   }
 
@@ -720,7 +744,7 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
 
   function setAutoPt(enabled) {
     autoPt = Boolean(enabled);
-    if (!autoPt && requestedMode === "realtime" && effectivePathTracing) {
+    if (!autoPt && (requestedMode === "realtime" || requestedMode === "lite") && effectivePathTracing) {
       effectivePathTracing = false;
       currentSamples = 0;
       lastReportedSample = -1;
@@ -774,7 +798,7 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
 
     const shouldPt =
       (requestedMode === "pathtrace" && idleMs >= MOTION_SETTLE_MS) ||
-      (requestedMode === "realtime" && autoPt && idleMs >= AUTO_PT_IDLE_MS);
+      ((requestedMode === "realtime" || requestedMode === "lite") && autoPt && idleMs >= AUTO_PT_IDLE_MS);
 
     if (shouldPt) {
       if (!pathTracer) {
@@ -812,7 +836,12 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
         try {
           if (ptEnvDirty) {
             if (typeof pathTracer.updateEnvironment === "function") {
-              pathTracer.updateEnvironment();
+              const restoreEnv = ensurePtSafeEnvironment();
+              try {
+                pathTracer.updateEnvironment();
+              } finally {
+                if (restoreEnv) restoreEnv();
+              }
             } else {
               ready = rebuildPathTracerScene();
             }
@@ -903,7 +932,9 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
   function captureScreenshot(filename) {
     const modeTag = requestedMode === "fast"
       ? "fast"
-      : (effectivePathTracing ? `pt-${currentSamples}spp` : "rtx");
+      : requestedMode === "lite"
+        ? "lite"
+        : (effectivePathTracing ? `pt-${currentSamples}spp` : "rtx");
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const outName = filename || `necroclaw-${modeTag}-${stamp}.png`;
 
@@ -970,11 +1001,15 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
       pathTracer = null;
     }
 
-    try {
-      ssrPass?.dispose?.();
-    } catch {
-      // Ignore
+    for (const tex of ownedEnvTextures) {
+      try {
+        tex.dispose();
+      } catch {
+        // Ignore
+      }
     }
+    ownedEnvTextures.clear();
+
     try {
       gtaoPass?.dispose?.();
     } catch {
@@ -1017,9 +1052,11 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
     lastMotionTime = performance.now() - MOTION_SETTLE_MS;
     initPathTracer();
   } else if (requestedMode === "fast") {
-    emitStatus("RTX OFF (Turbo)");
+    emitStatus("RTX OFF • TURBO");
+  } else if (requestedMode === "lite") {
+    emitStatus("RTX LITE");
   } else {
-    emitStatus(gpuInfo.isSoftwareGl ? "Software GL (lite post)" : "Realtime RTX ready");
+    emitStatus(gpuInfo.isSoftwareGl ? "Software GL (lite post)" : "RTX BALANCED");
   }
 
   return {
@@ -1028,6 +1065,8 @@ export function createRtxPipeline({ THREE, renderer, scene, camera, container, o
     toggleRtx,
     togglePathTrace,
     isRtxEnabled: () => requestedMode !== "fast",
+    usesDielectricGlass: () => requestedMode === "realtime" || requestedMode === "pathtrace",
+    isPathTraceMode: () => requestedMode === "pathtrace",
     setAutoPt,
     isAutoPt: () => autoPt,
     isPathTracing: () => effectivePathTracing,

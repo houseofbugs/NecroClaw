@@ -3,10 +3,10 @@
 > **Six Dead Enders. One Undead Arcade.**  
 > An open-source, Wi-Fi-controlled livestream claw machine resurrected from retired Ender 3 / Ender 3 Pro printers — powered by a **TH3D EZBoard V2**, custom **STM32F405 OpenBLT arcade firmware**, a **salvaged Ender 3 `12864` LCD**, a **hardened ESP32 / ESP32-S3 USB-OTG flight-stick appliance** built for Streamlabs OBS, and a **native Windows `NecroClaw.exe` RTX 3D digital twin** backed by a **compiled Rust `240 Hz` physics DLL**.
 
-![NecroClaw Native Windows RTX 3D Digital Twin — Bright 4800K 2K Workshop & 75-Toy Pit](images/hero.png)
+![NecroClaw Native Windows RTX 3D Digital Twin — Rounded STLs, +15% 75-Toy Pit & 111–240 FPS RTX](images/hero.png)
 
 > **Status: Hardware-Ready Design, Dual-MCU Firmwares (incl. ESP32-S3 T.16000M USB Host) & Native Windows `NecroClaw.exe` App.**  
-> All **34 STLs** are repaired, watertight, and oriented flat on `Z = 0.0` (`53` instances locked to `cad/claw-machine.step`). All **3 PlatformIO firmwares** (`ezboard_v2`, `esp32dev`, `esp32s3_n16r8`), the **Rust `240 Hz` physics DLL** (`0.495 ms/step`), and the **`.NET 9` WebView2 `NecroClaw.exe`** desktop app compile cleanly with **0 warnings**. Passes **11/11 automated verification suites**.
+> All **34 machine STLs** are B-Rep rounded (Voron/Prusa radial fillets + `0.4 mm × 45°` bed chamfers, `87.5%` sharp outer edges eliminated), watertight, and oriented flat on `Z = 0.0` (`53` instances synced to `cad/claw-machine.step`), plus **10 printable +15% larger toy STLs** in [`stl/toys/`](stl/toys/). All **3 PlatformIO firmwares** (`ezboard_v2`, `esp32dev`, `esp32s3_n16r8`), the **Rust `240 Hz` physics DLL** (`0.923 ms/step` with 75 larger toys), and the **`.NET 9` WebView2 `NecroClaw.exe`** desktop app compile cleanly with **0 warnings**. Passes **11/11 automated verification suites**.
 
 ---
 
@@ -14,15 +14,19 @@
 
 | Gantry Gates GT2 Belts, Spool Grooves & `0.20 mm` FDM | Unobstructed Claw Plunged in 75-Toy Pile |
 | :---: | :---: |
-| ![Aligned Gates GT2 Copper Teeth, Back Markings, Recessed Spool Sleeves & 2K Pegboard](images/gantry-gt2-fdm.png)<br/>*`cam=6` — Fixed `pulley_x` & coaxial `F695` alignment, `GATES GT2 • 6MM` markings, recessed spool drum sleeves & 2K Nano Banana pegboard* | ![Unobstructed Claw Plunged onto Plush Octopus, Loot Boxes & T8x2 Screw](images/claw-t8x2-drivetrain.png)<br/>*`cam=2` — Greased `T8x2` single-start helix, plum coupler, 2K minky `plush_octopus`, TH3D `maker_loot_box`, ducks, spools & trophies* |
+| ![Aligned Gates GT2 Copper Teeth, Rounded Outrigger/Carriage & 2K Pegboard](images/gantry-gt2-fdm.png)<br/>*`cam=6` (`240 FPS`) — B-Rep rounded carriage/outrigger, anti-chafe spool flanges, `GATES GT2 • 6MM` markings, recessed drum sleeves & 2K pegboard* | ![Rounded Claw Gripping +15% Larger Plush Octopus, Loot Boxes & T8x2 Screw](images/claw-t8x2-drivetrain.png)<br/>*`cam=2` (`240 FPS`) — Rounded 3-finger scoop, live `GRIP..` LCD, greased `T8x2` screw, unblown NEMA-17 caps & batched +15% toys* |
 
 | Glare-Free Stock Ender 3 `12864` Steel LCD Bracket | Earlier Workshop Attract View |
 | :---: | :---: |
 | ![Glare-Free Stock Ender 3 Brake-Bent Steel 12864 LCD Bracket & Rotary Knob](images/ender3-12864-lcd.png)<br/>*`cam=3` — Glare-free brake-bent black steel mount, live `128×64` ST7920 `CanvasTexture`, silver bezel, `EXP1` ribbon & 2K ESD mat* | ![NecroClaw Real Workbench Workshop Environment](images/workbench-attract.png)<br/>*`cam=1` — Grounded maple butcher-block workbench, ESD soldering mat, pegboard tools, wound filament spools, calipers & PMMA acrylic* |
 
-| BVH GPU Path-Traced Mode (`48 SPP`, 4 Bounces) |
+| BVH GPU Path-Traced Mode (`40–96 SPP`, 3 Bounces) |
 | :---: |
-| ![NecroClaw WebGL2 BVH GPU Path Tracer 48 SPP](images/rtx-pathtraced-48spp.png)<br/>*`PATH TRACE (T)` — `three-gpu-pathtracer` + `three-mesh-bvh` progressive ray-tracing with refractive acrylic panels, gachapon domes & neon bounce light* |
+| ![NecroClaw WebGL2 BVH GPU Path Tracer 40 SPP](images/rtx-pathtraced-48spp.png)<br/>*`PATH TRACE (T)` — `three-gpu-pathtracer` + `three-mesh-bvh` progressive ray-tracing (`workshopPanoHdr` `FloatType` IBL, refractive acrylic & gachapon domes)* |
+
+| B-Rep Rounded Machine STLs (`34` Parts, `-87.5%` Sharp Edges) | Printable `+15%` Arcade Toy STLs (All `10` Meshes) |
+| :---: | :---: |
+| ![B-Rep Rounded Machine STLs — 8 Representative Parts](images/stl-rounded-parts.png)<br/>*Voron/Prusa radial fillets (`0.9–2.4 mm`), `0.40 mm × 45°` support-free bed chamfers, `23/34` at `0` sharp edges, synced to `cad/claw-machine.step`* | ![Printable +15% Arcade Toy STLs — Complete 10-Part Set](images/stl-printable-toys.png)<br/>*`10/10` watertight single-shell STLs (`R = 16.1–23.6 mm`), `minZ = 0.00 mm`, hollow snap-fit Gachapon shells & `GET /api/v1/toy_stl/<name>`* |
 
 ---
 
@@ -38,11 +42,12 @@ Born from the salvage-frame spirit of `ClaudeMachine` and engineered end-to-end 
   - `220 mm` hoist payout (`216 mm` default drop) with **decoupled `claw_y` and flexible hoist-belt slack** (`belt_slack = max(0, y - claw_y)`), bare-deck touchdown at `Z = 64.0 mm` with zero clipping, and `±18°` asymmetric pile tilt.
   - **5 slender STL-accurate capsules per finger** matched to `claw-finger.stl` + **compound multi-sphere 3D colliders** across all 6 hero prize shapes (`gachapon`, `chrome_skull`, `silk_spool`, `zombie_duck`, `mystery_cube`, `trophy`) in a pre-settled 16-prize heap.
   - **Classic Arcade Two-Stage Current Drop:** Stage 1 **`PEAK`** (`1.18× grip_ma`) pinches until StallGuard stalls; Stage 2 **`HOLD`** steps down to `0.58× grip_ma` in `ARCADE` mode (or stays `1.0×` in `HONEST` mode) once lifted `> 18 mm`, with deterministic `T8x2` micro-backdrive slip on sloppy 2-finger grabs while centered 3-finger scoops carry and win.
-- **3-Mode Graphics Pipeline & Hyper-Realistic Procedural PBR:**
-  - **`RTX: OFF (R)` (`?mode=fast`)**: Direct single-pass hardware MSAA Turbo mode (`144–240+ FPS`).
-  - **`RTX: ON (R)` (Default)**: `HalfFloat` HDR `EffectComposer` (`SSRPass` planar reflections, 6-sample `GTAOPass`, GLSL3 NaN sanitizer, `UnrealBloomPass`, `SMAAPass`, `ACESFilmic`, refractive `IOR 1.49` PMMA acrylic).
-  - **`PATH TRACE (T)` (`?mode=pathtrace` / `AUTO-PT`)**: `three-gpu-pathtracer` + `three-mesh-bvh` 4-bounce GPU path tracer (`128 SPP` auto-sleep convergence).
-  - **True Material Separation:** Longitudinal brushed anodized `2040`/`2020` V-slot extrusions vs `0.20 mm` print-bed triplanar FDM layer beads & `45°` monotonic top infill on all 34 printed STLs, **Gates-spec moving GT2 belts** (`GATES GT2 • 6MM`, tan/copper `2 mm` teeth, fiberglass cord, shrinking spool drum sleeves, zero-allocation slack-bowed hoist straps), and a grounded **TH3D maple butcher-block workshop** (`G` toggles Dark Carbon Studio).
+- **4-Mode High-FPS Graphics Pipeline & Hyper-Realistic Procedural PBR:**
+  - **`RTX: BALANCED (R)` (`"realtime"`, Default)**: `111–121 FPS` Hero / **`240 FPS`** macros on RTX 4090 — refractive `IOR 1.49` PMMA cabinet acrylic (`transmissionResolutionScale = 0.5`), 4K Nano Banana workshop reflections, light 4-sample `GTAOPass`, GLSL3 NaN sanitizer, tuned `UnrealBloomPass` (`1.48` threshold so chrome motor caps stay sharp), `SMAAPass`, on-demand `2048×2048` shadows, `42°` creased normals on rounded STLs, and batched hero toy meshes (`2–5` meshes/toy).
+  - **`RTX: LITE (R)` (`?mode=lite`)**: Skips `GTAOPass` & `transmissionRenderTarget` via fast clearcoat glass translucency (**`240 FPS`**).
+  - **`RTX: OFF • TURBO (R)` (`?mode=fast`)**: Direct single-pass hardware MSAA (**`240 FPS`**).
+  - **`PATH TRACE (T)` (`?mode=pathtrace` / `AUTO-PT`)**: Toned-down `three-gpu-pathtracer` + `three-mesh-bvh` 3-bounce GPU path tracer (`renderScale = 0.65`, `dynamicLowRes`, `96 SPP` auto-sleep convergence, `FloatType` `workshopPanoHdr` IBL).
+  - **5-Voice Salvaged Ender 3 Stepper & GT2 Belt WebAudio Synthesizer (`StepperMotionAudio`):** Real-time zero-allocation X / dual-D chorus / hoist Y / `T8x2` leadscrew E stepper singing + filtered GT2/V-wheel rolling texture (fades cleanly on mute/idle).
 - **Ultra-Responsive VSync + Native Flight Stick Control:** `120 Hz` backend with `1 ms` Windows timer precision, **`1.5 ms` `TCP_NODELAY` HTTP/1.1 keep-alive API**, sub-frame dead-reckoned interpolation, zero-allocation coiled motor cable, and native **`winmm` VKB flight stick** (`VID 0x231D`) HOSAS support alongside continuous held-key `WASD`/Arrows.
 
 ---
@@ -92,7 +97,7 @@ python software/necroclaw_sim.py --headless       # Headless 120 Hz physics + RE
 python software/necroclaw_sim.py --self-test      # Smoke-test STEP manifest, STLs, sim_state & v1 API
 ```
 
-> Desktop graphics quality unlocked automatically: **native 100% HiDPI (`DPR ≤ 2.0`)**, **`4096×4096` soft shadows**, **`16×` anisotropic filtering**, **19 seamless `2048×2048` 2K Nano Banana PBR textures + `4096×2048` `4800K` workshop HDRI**, **75-toy 3-layer wall-to-wall arcade pit** (`0.495 ms/step` Rust DLL), and **full-res `1.0` `256 SPP` BVH GPU Path-Tracing**.
+> Desktop graphics quality tuned for locked high FPS: **native HiDPI (`DPR ≤ 1.5`)**, **on-demand `2048×2048` soft shadows**, **`16×` anisotropic filtering**, **19 seamless `2048×2048` 2K Nano Banana PBR textures + `4096×2048` `4800K` workshop HDRI**, **75-toy `+15%` 3-layer wall-to-wall arcade pit** (`0.923 ms/step` Rust `240 Hz` DLL), and **3-bounce BVH GPU Path-Tracing (`renderScale = 0.65`, `96 SPP` cap)**.
 
 ### Simulator Controls
 - **VKB (`VID 0x231D`) & Thrustmaster T.16000M FCS (`VID 0x044F`) Flight Sticks** — Smooth proportional analog gantry motion (`6%` deadzone, `1.25` expo, `180 mm/s`); **Main Trigger (Stage 1)** starts a new game when idle and drops the claw while playing; **T.16000M throttle slider** trims speed `40%–100%`; **Btn 2** holds `50%` sniper precision *(3Dconnexion `0xBEEF` ignored automatically)*
@@ -101,7 +106,7 @@ python software/necroclaw_sim.py --self-test      # Smoke-test STEP manifest, ST
 - **`Q` / `E`** *(or drag / scroll HUD rotary knob)* — Turn `12864` rotary encoder CCW / CW
 - **`Enter`** *(or click knob)* — Click knob (open Service Menu, toggle **`GRIP: ARCADE` / `GRIP: HONEST`**, adjust grip mA / drop mm / mute)
 - **`P`** — Manually trigger prize chute microswitch (`ESP32 GPIO27` + 3D paddle swing)
-- **`R`** — Toggle **`RTX: ON` ↔ `RTX: OFF • TURBO`** (direct single-pass MSAA for maximum FPS)
+- **`R`** — Cycle 3-tier quality: **`RTX: BALANCED` → `RTX: LITE` → `RTX: OFF • TURBO`** (live **`FPS • ms`** badge)
 - **`T` / `AUTO-PT`** — Toggle **WebGL2 BVH GPU Path-Tracer** or automatic idle convergence
 - **`G`** — Switch HDRI + physical world (**`GARAGE`** maple workbench ↔ **`STUDIO`** dark carbon cyclorama)
 - **`C`** — Toggle refractive PMMA acrylic panels (**`GLASS: ON`** ↔ **`CUTAWAY`**)
@@ -149,7 +154,7 @@ python software/test_necroclaw.py   # Runs all 11 automated verification suites!
 ### `software/web3d/` — Dual-Mode RTX & Path-Traced 3D Frontend
 - `sim3d.html` — Full-viewport importmap (`three@0.165.0`, `three-mesh-bvh@0.7.8`, `three-gpu-pathtracer@0.0.23`), collapsible left HUD dock, live telemetry chips & top-right RTX/VKB controls.
 - `scene3d.js` — Scene assembly, print-bed triplanar `0.20 mm` FDM UVs, stock Ender 3 brake-bent steel `12864` LCD bracket + live `CanvasTexture`, closed-form 4-bar linkage solver, decoupled `claw_y` / `belt_slack` VSync dead-reckoned interpolation & camera presets `1–7`/`0`.
-- `rtx_pipeline.js` — 3-mode renderer (`fast` single-pass MSAA, `realtime` `HalfFloat` `EffectComposer` w/ selective `SSRPass`, 6-sample `GTAOPass`, GLSL3 NaN sanitizer, `UnrealBloomPass`, `SMAAPass`, `OutputPass`, and `pathtrace` BVH progressive tracer capped at `128 SPP`).
+- `rtx_pipeline.js` — 4-mode renderer (`fast` single-pass MSAA, `lite` clearcoat translucency, `realtime` `HalfFloat` `EffectComposer` w/ 4-sample `GTAOPass`, GLSL3 NaN sanitizer, tuned `UnrealBloomPass` at `1.48` threshold, `SMAAPass`, `OutputPass`, `SSRPass` removed for zero stutter, and `pathtrace` 3-bounce BVH progressive tracer capped at `96 SPP`).
 - `hardware_twin.js` — Grooved `2040`/`2020` V-slot extrusions, 9 rolling POM V-wheels, 7 spinning `F695-2RS` bearings, 5 NEMA-17 steppers, `T8x2` greased single-start helical leadscrew + high-contrast plum coupler + brass nut, `1024×256` Gates-spec scrolling GT2 belt loops, zero-allocation slack-bowed hoist ribbons & shrinking spool drum sleeves, zero-allocation coiled motor cable & 6 hero showcase prizes.
 - `materials_env.js` — Procedural PBR micro-textures (`buildFdmTextures`, `buildBrushedAluTextures`, `buildGt2BeltTextures`, `buildEsdMatTextures`, `buildPcbTexture`, wood/cinderblock/pegboard/concrete maps), `IOR 1.49` PMMA acrylic, `RTX OFF` transmissive toggle & dual HDRI worlds (`GARAGE` / `STUDIO`).
 - `hud_audio.js` — Non-additive `~60 Hz` polling, `boot_id` auto-reload, ST7920 `128×64` decoder, WebAudio piezo chiptunes, continuous held-key `jog_vel`, Web Gamepad fallback & live `PK`/`HLD`/`+slack` telemetry.
@@ -161,9 +166,14 @@ python software/test_necroclaw.py   # Runs all 11 automated verification suites!
 - **3-Finger Claw:** `claw-yoke.stl`, `claw-cage.stl`, `claw-nut-carrier.stl`, `claw-finger.stl` (×3), `claw-link.stl` (×3)
 - **Electronics & LCD:** `board-tray.stl`, `esp32-holder.stl`, `lcd-12864-mount.stl`
 
+### `stl/toys/` (10 Printable +15% Larger Arcade Toy STLs — [`stl/toys/README.md`](stl/toys/README.md))
+Generated by `tools/build_toy_stls.py` (`manifold3d` + `trimesh`, 100% watertight, single-shell, `minZ = 0.0`, `0.4 mm` bottom elephant-foot chamfer, support-free) matching all 8 simulator toys at **`R = 16.1–23.6 mm` (`~32–47 mm` diameter, `+15%` larger)** and served via `GET /api/v1/toy_stl/<name>`:
+- **Gachapon Capsules:** `toy-gachapon-capsule.stl` (1-piece), plus playable hollow snap-fit **`toy-gachapon-bottom.stl`** & **`toy-gachapon-top.stl`** (`2.0 mm` wall, `0.25 mm` radial snap clearance)
+- **7 Character & TH3D Prizes:** `toy-chrome-skull.stl`, `toy-silk-spool.stl`, `toy-zombie-duck.stl`, `toy-mystery-cube.stl`, `toy-trophy.stl`, `toy-plush-octopus.stl`, `toy-maker-loot-box.stl`
+
 ### `cad/`, `tools/`, `docs/` & `images/`
-- `cad/` — `claw-machine.f3d`, `claw-machine.step`, `fusion_fixes.py`, `CAD_FIXES.md`
-- `tools/` — `repair_stls.py` (deterministic manifold repair & accessory builder), `extract_step_truth.py` (`SO(3)` 24-rotation STEP-to-STL registration extractor)
+- `cad/` — `claw-machine.f3d`, rounded `claw-machine.step` (`22.33 MB`, synced across all 32 `PRINT *` solids + 20 hardware groups), `fusion_fixes.py`, `CAD_FIXES.md`
+- `tools/` — `round_printed_parts.py` (multi-core OpenCASCADE B-Rep outer-edge fillet/chamfer + XDE STEP sync), `build_toy_stls.py` (10 printable +15% toy STLs), `repair_stls.py`, `extract_step_truth.py`, `generate_2k_pbr.py`
 - `docs/` — [`BUILD.md`](docs/BUILD.md) (mechanical/electrical build guide), [`STREAMLABS_API.md`](docs/STREAMLABS_API.md) (REST + WebSocket v1 JSON spec & `/overlay` guide)
 - `images/` — Latest RTX 4090 showcase renders (`hero.png`, `gantry-gt2-fdm.png`, `claw-t8x2-drivetrain.png`, `ender3-12864-lcd.png`, `workbench-attract.png`, `rtx-pathtraced-48spp.png`) plus original CAD reference shots
 
